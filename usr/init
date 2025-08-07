@@ -1,4 +1,4 @@
-#!/bin/busybox sh
+#!/usr/bin/busybox sh
 
 # Samsung kernels come with their own initramfs, which extract and load another
 # initramfs. Usually that depends on the recovery key combination being pressed
