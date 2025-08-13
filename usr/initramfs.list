@@ -1,3 +1,4 @@
+dir /cache 755 0 0
 dir /dev 755 0 0
 dir /dev/block 755 0 0
 nod /dev/block/mmcblk0 600 0 0 b 179 0
@@ -14,8 +15,9 @@ nod /dev/block/mmcblk0p10 600 0 0 b 179 10
 nod /dev/block/mmcblk0p11 600 0 0 b 179 11
 nod /dev/block/mmcblk0p12 600 0 0 b 179 12
 nod /dev/console 600 0 0 c 5 1
-dir /bin 755 0 0
+slink /init /stage1/init 777 0 0
 dir /proc 755 0 0
 dir /sys 755 0 0
-file /usr/bin/busybox ${srctree}/usr/busybox.static 755 0 0
-file /init ${srctree}/usr/init 755 0 0
+dir /stage1 755 0 0
+file /stage1/busybox ${srctree}/usr/busybox.static 755 0 0
+file /stage1/init ${srctree}/usr/init 755 0 0
