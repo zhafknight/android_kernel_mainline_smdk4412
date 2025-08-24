@@ -85,7 +85,7 @@
 		};
 	};
 
-	i2c-fuel-gauge {
+	i2c-0 {
 		compatible = "i2c-gpio";
 		#address-cells = <1>;
 		#size-cells = <0>;
