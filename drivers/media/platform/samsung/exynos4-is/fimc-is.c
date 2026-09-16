@@ -289,12 +289,12 @@ int fimc_is_cpu_set_power(struct fimc_is *is, int on)
 
 /* Wait until @bit of @is->state is set to @state in the interrupt handler. */
 int fimc_is_wait_event(struct fimc_is *is, unsigned long bit,
-		       unsigned int state, unsigned int timeout)
+		       unsigned int state, unsigned int timeout_ms)
 {
 
 	int ret = wait_event_timeout(is->irq_queue,
 				     !state ^ test_bit(bit, &is->state),
-				     timeout);
+				     msecs_to_jiffies(timeout_ms));
 	if (ret == 0) {
 		dev_WARN(&is->pdev->dev, "%s() timed out\n", __func__);
 		return -ETIME;
@@ -320,7 +320,7 @@ int fimc_is_start_firmware(struct fimc_is *is)
 		return ret;
 
 	ret = fimc_is_wait_event(is, IS_ST_A5_PWR_ON, 1,
-				 msecs_to_jiffies(FIMC_IS_FW_LOAD_TIMEOUT));
+				 FIMC_IS_FW_LOAD_TIMEOUT);
 	if (ret < 0)
 		dev_err(dev, "FIMC-IS CPU power on failed\n");
 
