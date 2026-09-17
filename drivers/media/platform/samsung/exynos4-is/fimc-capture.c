@@ -665,7 +665,7 @@ static void fimc_capture_try_selection(struct fimc_ctx *ctx,
 		min_sz = var->min_out_pixsize;
 	} else {
 		u32 depth = fimc_get_format_depth(sink->fmt);
-		align_sz = 64/ALIGN(depth, 8);
+		align_sz = depth ? 64 / ALIGN(depth, 8) : 0;
 		min_sz = var->min_inp_pixsize;
 		min_w = min_h = min_sz;
 		max_sc_h = max_sc_v = 1;
