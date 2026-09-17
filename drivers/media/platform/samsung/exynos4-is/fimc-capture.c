@@ -1582,7 +1582,7 @@ static int fimc_subdev_get_selection(struct v4l2_subdev *sd,
 	struct fimc_ctx *ctx = fimc->vid_cap.ctx;
 	const struct fimc_frame *f = &ctx->s_frame;
 	struct v4l2_rect *r = &sel->r;
-	struct v4l2_rect *try_sel;
+	struct v4l2_rect *try_sel = NULL;
 
 	if (sel->pad == FIMC_SD_PAD_SOURCE)
 		return -EINVAL;
@@ -1602,10 +1602,12 @@ static int fimc_subdev_get_selection(struct v4l2_subdev *sd,
 		return 0;
 
 	case V4L2_SEL_TGT_CROP:
-		try_sel = v4l2_subdev_state_get_crop(sd_state, sel->pad);
+		if (sel->which == V4L2_SUBDEV_FORMAT_TRY)
+			try_sel = v4l2_subdev_state_get_crop(sd_state, sel->pad);
 		break;
 	case V4L2_SEL_TGT_COMPOSE:
-		try_sel = v4l2_subdev_state_get_compose(sd_state, sel->pad);
+		if (sel->which == V4L2_SUBDEV_FORMAT_TRY)
+			try_sel = v4l2_subdev_state_get_compose(sd_state, sel->pad);
 		f = &ctx->d_frame;
 		break;
 	default:
@@ -1638,7 +1640,7 @@ static int fimc_subdev_set_selection(struct v4l2_subdev *sd,
 	struct fimc_ctx *ctx = fimc->vid_cap.ctx;
 	struct fimc_frame *f = &ctx->s_frame;
 	struct v4l2_rect *r = &sel->r;
-	struct v4l2_rect *try_sel;
+	struct v4l2_rect *try_sel = NULL;
 	unsigned long flags;
 
 	if (sel->pad == FIMC_SD_PAD_SOURCE)
@@ -1649,10 +1651,12 @@ static int fimc_subdev_set_selection(struct v4l2_subdev *sd,
 
 	switch (sel->target) {
 	case V4L2_SEL_TGT_CROP:
-		try_sel = v4l2_subdev_state_get_crop(sd_state, sel->pad);
+		if (sel->which == V4L2_SUBDEV_FORMAT_TRY)
+			try_sel = v4l2_subdev_state_get_crop(sd_state, sel->pad);
 		break;
 	case V4L2_SEL_TGT_COMPOSE:
-		try_sel = v4l2_subdev_state_get_compose(sd_state, sel->pad);
+		if (sel->which == V4L2_SUBDEV_FORMAT_TRY)
+			try_sel = v4l2_subdev_state_get_compose(sd_state, sel->pad);
 		f = &ctx->d_frame;
 		break;
 	default:
