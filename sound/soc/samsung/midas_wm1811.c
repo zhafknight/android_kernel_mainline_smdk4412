@@ -79,7 +79,7 @@ static int headset_jack_check(void *data)
 	int jack_type = 0;
 
 	if (!gpiod_get_value_cansleep(priv->gpio_headset_detect))
-		return 0;
+		goto out;
 
 	/* Enable headset mic bias regulator so that the ADC reading works */
 	ret = snd_soc_dapm_force_enable_pin(dapm, "headset-mic-bias");
@@ -105,6 +105,13 @@ static int headset_jack_check(void *data)
 	jack_type = snd_soc_jack_get_type(&priv->headset_jack, adc);
 
 out:
+	/*
+	 * If there is a headset attached, return without disabling the
+	 * mic bias pin or else buttons and mic will not work correctly
+	 */
+	if (jack_type == SND_JACK_HEADSET)
+		return jack_type;
+
 	ret = snd_soc_dapm_disable_pin(dapm, "headset-mic-bias");
 	if (ret < 0)
 		pr_err("%s: Failed to disable headset mic bias regulator (%d)\n",
