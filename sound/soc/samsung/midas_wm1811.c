@@ -654,11 +654,12 @@ static int midas_probe(struct platform_device *pdev)
 			return -EINVAL;
 		}
 
-		headset_jack_zones[0].max_mv = (fourpole_threshold[0]);
-		headset_jack_zones[1].min_mv = (fourpole_threshold[0] + 1);
-
-		headset_jack_zones[1].max_mv = (fourpole_threshold[1]);
-		headset_jack_zones[2].min_mv = (fourpole_threshold[1] + 1);
+		headset_jack_zones[0].max_mv = fourpole_threshold[0];
+		headset_jack_zones[1].min_mv = fourpole_threshold[0];
+		/* max_mv is exclusive, so we have to add one to honor the binding */
+		headset_jack_zones[1].max_mv = fourpole_threshold[1] + 1;
+		headset_jack_zones[2].min_mv = fourpole_threshold[1] + 1;
+		headset_jack_zones[2].max_mv = UINT_MAX;
 
 		ret = of_property_read_u32_array(dev->of_node,
 				"samsung,headset-button-threshold-microvolt",
