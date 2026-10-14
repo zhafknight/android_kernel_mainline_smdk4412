@@ -6,9 +6,12 @@
 // Copyright (C) 2020 Samsung Electronics Co., Ltd.
 
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/iio/consumer.h>
+#include <linux/limits.h>
 #include <linux/mfd/wm8994/registers.h>
+#include <linux/minmax.h>
 #include <linux/input-event-codes.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -26,6 +29,8 @@
 #define MCLK1_RATE 24000000U
 #define MCLK2_RATE 32768U
 #define DEFAULT_FLL1_RATE 11289600U
+#define MIDAS_ADC_SAMPLES 5
+static_assert(MIDAS_ADC_SAMPLES > 2);
 
 struct midas_priv {
 	struct gpio_desc *gpio_fm_sel;
@@ -70,6 +75,28 @@ static struct snd_soc_jack_zone headset_key_zones[] = {
 	{ .jack_type = SND_JACK_BTN_2, },  /* Volume Down */
 };
 
+static int midas_read_adc_avg(struct iio_channel *chan, int *val)
+{
+	int i, ret, sample, high = INT_MIN, low = INT_MAX, sum = 0;
+
+	for (i = 0; i < MIDAS_ADC_SAMPLES; i++) {
+		if (i)
+			usleep_range(3000, 4500);
+
+		ret = iio_read_channel_processed(chan, &sample);
+		if (ret < 0)
+			return ret;
+
+		sum += sample;
+		low = min(low, sample);
+		high = max(high, sample);
+	}
+
+	*val = (sum - high - low) / (MIDAS_ADC_SAMPLES - 2);
+	pr_debug("%s: ADC value is %d\n", __func__, *val);
+	return 0;
+}
+
 static int headset_jack_check(void *data)
 {
 	struct snd_soc_component *codec = data;
@@ -93,14 +120,13 @@ static int headset_jack_check(void *data)
 	/* Sleep for a small amount of time to get the value to stabilize */
 	msleep(20);
 
-	ret = iio_read_channel_processed(priv->adc_headset_detect, &adc);
+	ret = midas_read_adc_avg(priv->adc_headset_detect, &adc);
 	if (ret) {
 		pr_err("%s: Failed to read ADC (%d), assuming headphones\n",
 		       __func__, ret);
 		jack_type = SND_JACK_HEADPHONE;
 		goto out;
 	}
-	pr_debug("%s: ADC value is %d\n", __func__, adc);
 
 	jack_type = snd_soc_jack_get_type(&priv->headset_jack, adc);
 
@@ -134,13 +160,12 @@ static int headset_key_check(void *data)
 	if (!(priv->headset_jack.status & SND_JACK_MICROPHONE))
 		return 0;
 
-	ret = iio_read_channel_processed(priv->adc_headset_detect, &adc);
+	ret = midas_read_adc_avg(priv->adc_headset_detect, &adc);
 	if (ret) {
 		pr_err("%s: Failed to read ADC (%d), can't detect key type\n",
 		       __func__, ret);
 		return 0;
 	}
-	pr_debug("%s: ADC value is %d\n", __func__, adc);
 
 	for (i = 0; i < ARRAY_SIZE(headset_key_zones); i++) {
 		if (adc >= headset_key_zones[i].min_mv &&
