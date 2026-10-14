@@ -14,7 +14,9 @@ properties:
     oneOf:
       - const: samsung,midas-audio
       - items:
-          - const: samsung,tab3-audio
+          - enum:
+              - samsung,p4note-audio
+              - samsung,tab3-audio
           - const: samsung,midas-audio
 
   cpu:
@@ -145,6 +147,19 @@ allOf:
 
     then:
       required:
+        - headset-mic-bias-supply
+        - headset-detect-gpios
+        - headset-key-gpios
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: samsung,p4note-audio
+
+    then:
+      required:
+        - mic-bias-supply
         - headset-mic-bias-supply
         - headset-detect-gpios
         - headset-key-gpios

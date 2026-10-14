@@ -6,9 +6,12 @@
 // Copyright (C) 2020 Samsung Electronics Co., Ltd.
 
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/iio/consumer.h>
+#include <linux/limits.h>
 #include <linux/mfd/wm8994/registers.h>
+#include <linux/minmax.h>
 #include <linux/input-event-codes.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -26,6 +29,8 @@
 #define MCLK1_RATE 24000000U
 #define MCLK2_RATE 32768U
 #define DEFAULT_FLL1_RATE 11289600U
+#define MIDAS_ADC_SAMPLES 5
+static_assert(MIDAS_ADC_SAMPLES > 2);
 
 struct midas_priv {
 	struct gpio_desc *gpio_fm_sel;
@@ -70,6 +75,28 @@ static struct snd_soc_jack_zone headset_key_zones[] = {
 	{ .jack_type = SND_JACK_BTN_2, },  /* Volume Down */
 };
 
+static int midas_read_adc_avg(struct iio_channel *chan, int *val)
+{
+	int i, ret, sample, high = INT_MIN, low = INT_MAX, sum = 0;
+
+	for (i = 0; i < MIDAS_ADC_SAMPLES; i++) {
+		if (i)
+			usleep_range(3000, 4500);
+
+		ret = iio_read_channel_processed(chan, &sample);
+		if (ret < 0)
+			return ret;
+
+		sum += sample;
+		low = min(low, sample);
+		high = max(high, sample);
+	}
+
+	*val = (sum - high - low) / (MIDAS_ADC_SAMPLES - 2);
+	pr_debug("%s: ADC value is %d\n", __func__, *val);
+	return 0;
+}
+
 static int headset_jack_check(void *data)
 {
 	struct snd_soc_component *codec = data;
@@ -79,7 +106,7 @@ static int headset_jack_check(void *data)
 	int jack_type = 0;
 
 	if (!gpiod_get_value_cansleep(priv->gpio_headset_detect))
-		return 0;
+		goto out;
 
 	/* Enable headset mic bias regulator so that the ADC reading works */
 	ret = snd_soc_dapm_force_enable_pin(dapm, "headset-mic-bias");
@@ -93,18 +120,24 @@ static int headset_jack_check(void *data)
 	/* Sleep for a small amount of time to get the value to stabilize */
 	msleep(20);
 
-	ret = iio_read_channel_processed(priv->adc_headset_detect, &adc);
+	ret = midas_read_adc_avg(priv->adc_headset_detect, &adc);
 	if (ret) {
 		pr_err("%s: Failed to read ADC (%d), assuming headphones\n",
 		       __func__, ret);
 		jack_type = SND_JACK_HEADPHONE;
 		goto out;
 	}
-	pr_debug("%s: ADC value is %d\n", __func__, adc);
 
 	jack_type = snd_soc_jack_get_type(&priv->headset_jack, adc);
 
 out:
+	/*
+	 * If there is a headset attached, return without disabling the
+	 * mic bias pin or else buttons and mic will not work correctly
+	 */
+	if (jack_type == SND_JACK_HEADSET)
+		return jack_type;
+
 	ret = snd_soc_dapm_disable_pin(dapm, "headset-mic-bias");
 	if (ret < 0)
 		pr_err("%s: Failed to disable headset mic bias regulator (%d)\n",
@@ -127,13 +160,12 @@ static int headset_key_check(void *data)
 	if (!(priv->headset_jack.status & SND_JACK_MICROPHONE))
 		return 0;
 
-	ret = iio_read_channel_processed(priv->adc_headset_detect, &adc);
+	ret = midas_read_adc_avg(priv->adc_headset_detect, &adc);
 	if (ret) {
 		pr_err("%s: Failed to read ADC (%d), can't detect key type\n",
 		       __func__, ret);
 		return 0;
 	}
-	pr_debug("%s: ADC value is %d\n", __func__, adc);
 
 	for (i = 0; i < ARRAY_SIZE(headset_key_zones); i++) {
 		if (adc >= headset_key_zones[i].min_mv &&
@@ -647,11 +679,12 @@ static int midas_probe(struct platform_device *pdev)
 			return -EINVAL;
 		}
 
-		headset_jack_zones[0].max_mv = (fourpole_threshold[0]);
-		headset_jack_zones[1].min_mv = (fourpole_threshold[0] + 1);
-
-		headset_jack_zones[1].max_mv = (fourpole_threshold[1]);
-		headset_jack_zones[2].min_mv = (fourpole_threshold[1] + 1);
+		headset_jack_zones[0].max_mv = fourpole_threshold[0];
+		headset_jack_zones[1].min_mv = fourpole_threshold[0];
+		/* max_mv is exclusive, so we have to add one to honor the binding */
+		headset_jack_zones[1].max_mv = fourpole_threshold[1] + 1;
+		headset_jack_zones[2].min_mv = fourpole_threshold[1] + 1;
+		headset_jack_zones[2].max_mv = UINT_MAX;
 
 		ret = of_property_read_u32_array(dev->of_node,
 				"samsung,headset-button-threshold-microvolt",

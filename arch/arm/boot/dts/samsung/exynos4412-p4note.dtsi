@@ -130,15 +130,26 @@
 		regulator-min-microvolt = <2800000>;
 		regulator-max-microvolt = <2800000>;
 		gpios = <&gpm0 0 GPIO_ACTIVE_HIGH>;
+		vin-supply = <&vbatt>;
 		enable-active-high;
 	};
 
 	vbatt: voltage-regulator-6 {
 		compatible = "regulator-fixed";
-		regulator-name = "VBATT";
-		regulator-min-microvolt = <5000000>;
-		regulator-max-microvolt = <5000000>;
+		regulator-name = "V_BATT";
+		regulator-min-microvolt = <3700000>;
+		regulator-max-microvolt = <3700000>;
 		regulator-always-on;
+	};
+
+	earmic_bias_reg: voltage-regulator-7 {
+		compatible = "regulator-fixed";
+		regulator-name = "EARMIC_BIAS";
+		pinctrl-0 = <&earmic_bias>;
+		pinctrl-names = "default";
+		gpios = <&gpj0 3 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <150000>;
 	};
 
 	wlan_pwrseq: sdhci3-pwrseq {
@@ -213,12 +224,14 @@
 			pinctrl-names = "default";
 			interrupt-parent = <&gpx0>;
 			interrupts = <1 IRQ_TYPE_LEVEL_LOW>;
+			vcc-supply = <&ldo3_reg>;
+			vio-supply = <&ldo23_reg>;
 			st,adc-freq = <3>;
 			st,mod-12b = <1>;
 			st,ref-sel = <0>;
 			st,sample-time = <3>;
 
-			adc {
+			stmpe_adc: adc {
 				compatible = "st,stmpe-adc";
 				#io-channel-cells = <1>;
 				st,norequest-mask = <0x2f>;
@@ -296,14 +309,22 @@
 	};
 
 	sound: sound {
-		compatible = "samsung,midas-audio";
+		compatible = "samsung,p4note-audio", "samsung,midas-audio";
 		model = "p4note";
+
 		mic-bias-supply = <&mic_bias_reg>;
 		lineout-sel-gpios = <&gpj1 2 GPIO_ACTIVE_HIGH>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&lineout_en>;
 
-		samsung,audio-routing =
+		headset-mic-bias-supply = <&earmic_bias_reg>;
+		headset-detect-gpios = <&gpx0 3 GPIO_ACTIVE_LOW>;
+		headset-key-gpios = <&gpx3 6 GPIO_ACTIVE_LOW>;
+		/* adc 0 is channel 4 on the chip */
+		io-channels = <&stmpe_adc 0>;
+		io-channel-names = "headset-detect";
+		pinctrl-0 = <&lineout_en &headset_detect>;
+		pinctrl-names = "default";
+
+		audio-routing =
 			"HP", "HPOUT1L",
 			"HP", "HPOUT1R",
 
@@ -321,24 +342,23 @@
 			"LINE", "LINEOUT2N",
 			"LINE", "LINEOUT2P",
 
-			"IN1LP", "MICBIAS1",
-			"IN1LN", "MICBIAS1",
-			"Main Mic", "MICBIAS1",
+			"IN1LP", "Main Mic",
+			"IN1LN", "Main Mic",
 
-			"IN1RP", "Sub Mic",
-			"IN1RN", "Sub Mic",
+			"IN1RP", "Headset Mic",
+			"IN1RN", "Headset Mic";
 
-			"IN2LP:VXRN", "MICBIAS2",
-			"Headset Mic", "MICBIAS2";
+		samsung,headset-4pole-threshold-microvolt = <967 3061>;
+		samsung,headset-button-threshold-microvolt = <0 154 415>;
+
+		codec {
+			sound-dai = <&wm1811>;
+		};
 
 		cpu {
 			sound-dai = <&i2s0 0>;
 		};
-		codec {
-			sound-dai = <&wm1811>;
-		};
 	};
-
 };
 
 &adc {
@@ -499,22 +519,24 @@
 };
 
 &i2c_4 {
-	samsung,i2c-sda-delay = <100>;
-	samsung,i2c-slave-addr = <0x10>;
-	samsung,i2c-max-bus-freq = <400000>;
 	pinctrl-0 = <&i2c4_bus>;
 	pinctrl-names = "default";
+	samsung,i2c-sda-delay = <100>;
+	samsung,i2c-slave-addr = <0x10>;
+	samsung,i2c-max-bus-freq = <100000>;
+
 	status = "okay";
 
 	wm1811: audio-codec@1a {
 		compatible = "wlf,wm1811";
 		reg = <0x1a>;
 		clocks = <&pmu_system_controller 0>,
-			<&max77686 MAX77686_CLK_PMIC>;
+			 <&max77686 MAX77686_CLK_PMIC>;
 		clock-names = "MCLK1", "MCLK2";
 
 		pinctrl-0 = <&wm1811_ldo>;
 		pinctrl-names = "default";
+
 		gpio-controller;
 		#gpio-cells = <2>;
 		#sound-dai-cells = <0>;
@@ -892,6 +914,12 @@
 		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
 	};
 
+	earmic_bias: earmic-bias-pins {
+		samsung,pins = "gpj0-3";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
 	lineout_en: lineout-en-pins {
 		samsung,pins = "gpj1-2";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
@@ -1035,7 +1063,6 @@
 	main_mic_bias: main-mic-bias-pins {
 		samsung,pins = "gpm0-0";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
-		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
 	};
 
 	led_bl_reset: led-bl-reset-pins {
@@ -1096,6 +1123,12 @@
 		samsung,pins = "gpx0-1";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
 		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	headset_detect: headset-detect-pins {
+		samsung,pins = "gpx0-3";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
 	};
 
 	gyro_irq: gyro-irq-pins {
