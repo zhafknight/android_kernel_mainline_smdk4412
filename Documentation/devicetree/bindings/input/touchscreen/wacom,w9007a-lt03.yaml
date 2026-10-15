@@ -12,8 +12,8 @@ maintainers:
 description: |
   The W9000-series are penabled touchscreen controllers by Wacom.
 
-  The firmware of chips between devices can differ and with it also
-  how the chips behaves.
+  The firmware of controllers in different devices may differ. This can also
+  affect the controller's behavior.
 
 allOf:
   - $ref: touchscreen.yaml#
@@ -21,9 +21,9 @@ allOf:
 properties:
   compatible:
     enum:
+      - wacom,w9002
       - wacom,w9007a-lt03
       - wacom,w9007a-v1
-      - wacom,w9002-kona
 
   reg:
     maxItems: 1
@@ -31,30 +31,18 @@ properties:
   interrupts:
     maxItems: 1
 
-  vdd-supply:
-    description:
-      Optional regulator for the VDD digital voltage.
+  vdd-supply: true
 
   flash-mode-gpios:
     maxItems: 1
-    description:
-      Optional GPIO specifier for the touchscreen's flash-mode pin.
-
-  pen-inserted-gpios:
-    maxItems: 1
-    description:
-      Optional GPIO specifier for the touchscreen's pen-insert pin.
 
   reset-gpios:
     maxItems: 1
-    description:
-      Optional GPIO specifier for the touchscreen's reset pin.
 
 required:
   - compatible
   - reg
   - interrupts
-  - vdd-supply
 
 unevaluatedProperties: false
 
@@ -76,7 +64,6 @@ examples:
             vdd-supply = <&stylus_reg>;
 
             flash-mode-gpios = <&gpd1 3 GPIO_ACTIVE_HIGH>;
-            pen-inserted-gpios = <&gpx0 0 GPIO_ACTIVE_LOW>;
             reset-gpios = <&gpx0 1 GPIO_ACTIVE_LOW>;
 
             touchscreen-x-mm = <216>;

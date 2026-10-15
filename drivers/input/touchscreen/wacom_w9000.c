@@ -2,7 +2,7 @@
 /*
  * Wacom W9000-series penabled I2C touchscreen driver
  *
- * Copyright (c) 2025 Hendrik Noack <hendrik-noack@gmx.de>
+ * Copyright (c) 2026 Hendrik Noack <hendrik-noack@gmx.de>
  *
  * Partially based on vendor driver:
  *	Copyright (C) 2012, Samsung Electronics Co. Ltd.
@@ -13,7 +13,13 @@
 #include <linux/i2c.h>
 #include <linux/input.h>
 #include <linux/input/touchscreen.h>
+#include <linux/interrupt.h>
+#include <linux/lockdep.h>
+#include <linux/regulator/consumer.h>
 #include <linux/unaligned.h>
+
+/* Some chips have flaky firmware that requires many retries before responding. */
+#define CMD_QUERY_RETRIES	8
 
 /* Message length */
 #define CMD_QUERY_NUM_MAX	9
@@ -23,8 +29,8 @@
 #define CMD_QUERY		0x2a
 
 struct wacom_w9000_variant {
-	const unsigned int cmd_query_num;
-	const unsigned int msg_coord_num;
+	const u8 cmd_query_num;
+	const u8 msg_coord_num;
 	const char *name;
 };
 
@@ -32,25 +38,22 @@ struct wacom_w9000_data {
 	struct i2c_client *client;
 	struct input_dev *input_dev;
 	const struct wacom_w9000_variant *variant;
-	unsigned int fw_version;
+	u16 fw_version;
 
 	struct touchscreen_properties prop;
-	unsigned int max_pressure;
+	u16 max_pressure;
 
 	struct regulator *regulator;
 
 	struct gpio_desc *flash_mode_gpio;
-	struct gpio_desc *pen_inserted_gpio;
 	struct gpio_desc *reset_gpio;
 
 	unsigned int irq;
-	unsigned int pen_insert_irq;
 
-	bool pen_inserted;
 	bool pen_proximity;
 };
 
-static int wacom_w9000_read(struct i2c_client *client, u8 command, int len, char *data)
+static int wacom_w9000_read(struct i2c_client *client, u8 command, u8 len, u8 *data)
 {
 	int error, res;
 	struct i2c_msg msg[] = {
@@ -70,7 +73,8 @@ static int wacom_w9000_read(struct i2c_client *client, u8 command, int len, char
 	res = i2c_transfer(client->adapter, msg, ARRAY_SIZE(msg));
 	if (res != ARRAY_SIZE(msg)) {
 		error = res < 0 ? res : -EIO;
-		dev_err(&client->dev, "%s: i2c transfer failed: %d (%d)\n", __func__, error, res);
+		dev_err(&client->dev, "%s: i2c transfer failed: %d (%d)\n",
+			__func__, error, res);
 		return error;
 	}
 
@@ -81,32 +85,35 @@ static int wacom_w9000_query(struct wacom_w9000_data *wacom_data)
 {
 	struct i2c_client *client = wacom_data->client;
 	struct device *dev = &wacom_data->client->dev;
-	bool retried = false;
-	int error;
 	u8 data[CMD_QUERY_NUM_MAX];
+	int retry;
+	int error;
 
-retry:
-	error = wacom_w9000_read(client, CMD_QUERY, wacom_data->variant->cmd_query_num, data);
-
-	if (error || (data[0] != 0x0f)) {
-		if (!retried) {
-			retried = true;
-			goto retry;
-		} else {
-			return error;
-		}
+	for (retry = 0; retry < CMD_QUERY_RETRIES; retry++) {
+		error = wacom_w9000_read(client, CMD_QUERY,
+					 wacom_data->variant->cmd_query_num,
+					 data);
+		if (!error && data[0] == 0x0f)
+			break;
 	}
 
-	dev_dbg(dev, "query: %*ph, %d\n", CMD_QUERY_NUM_MAX, data, retried);
+	if (error)
+		return error;
+
+	if (data[0] != 0x0f)
+		return -EIO;
+
+	dev_dbg(dev, "query: %*ph, %d\n",
+		wacom_data->variant->cmd_query_num, data, retry);
 
 	wacom_data->prop.max_x = get_unaligned_be16(&data[1]);
 	wacom_data->prop.max_y = get_unaligned_be16(&data[3]);
 	wacom_data->max_pressure = get_unaligned_be16(&data[5]);
 	wacom_data->fw_version = get_unaligned_be16(&data[7]);
 
-	dev_dbg(dev, "max_x:%d, max_y:%d, max_pressure:%d, fw:%#X", wacom_data->prop.max_x,
-		wacom_data->prop.max_y, wacom_data->max_pressure,
-		wacom_data->fw_version);
+	dev_dbg(dev, "max_x:%d, max_y:%d, max_pressure:%d, fw:%#x\n",
+		wacom_data->prop.max_x, wacom_data->prop.max_y,
+		wacom_data->max_pressure, wacom_data->fw_version);
 
 	return 0;
 }
@@ -114,6 +121,8 @@ retry:
 static int wacom_w9000_power_on(struct wacom_w9000_data *wacom_data)
 {
 	int error;
+
+	lockdep_assert_held(&wacom_data->input_dev->mutex);
 
 	error = regulator_enable(wacom_data->regulator);
 	if (error) {
@@ -126,35 +135,39 @@ static int wacom_w9000_power_on(struct wacom_w9000_data *wacom_data)
 	gpiod_set_value_cansleep(wacom_data->reset_gpio, 0);
 	enable_irq(wacom_data->irq);
 
-	return error;
+	return 0;
 }
 
-static void wacom_w9000_power_off(struct wacom_w9000_data *wacom_data)
+static int wacom_w9000_power_off(struct wacom_w9000_data *wacom_data)
 {
+	lockdep_assert_held(&wacom_data->input_dev->mutex);
+
 	disable_irq(wacom_data->irq);
 	gpiod_set_value_cansleep(wacom_data->reset_gpio, 1);
 	regulator_disable(wacom_data->regulator);
+
+	return 0;
 }
 
 static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 {
 	struct i2c_client *client = wacom_data->client;
 	struct device *dev = &wacom_data->client->dev;
-	int error;
 	u8 data[MSG_COORD_NUM_MAX];
 	bool touch, rubber, side_button;
 	u16 x, y, pressure;
-	u8 distance;
+	u8 distance = 0;
+	int error;
 
 	error = i2c_master_recv(client, data, wacom_data->variant->msg_coord_num);
 	if (error != wacom_data->variant->msg_coord_num) {
 		if (error >= 0)
 			error = -EIO;
-		dev_err(dev, "%s: i2c receive failed (%d)\n", __func__, error);
+		dev_err_ratelimited(dev, "%s: i2c receive failed (%d)\n", __func__, error);
 		return;
 	}
 
-	dev_dbg(dev, "data: %*ph", MSG_COORD_NUM_MAX, data);
+	dev_dbg(dev, "data: %*ph\n", wacom_data->variant->msg_coord_num, data);
 
 	if (data[0] & BIT(7)) {
 		wacom_data->pen_proximity = true;
@@ -166,16 +179,26 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 		x = get_unaligned_be16(&data[1]);
 		y = get_unaligned_be16(&data[3]);
 		pressure = get_unaligned_be16(&data[5]);
-		distance = data[7];
+
+		if (wacom_data->variant->msg_coord_num > 7)
+			distance = data[7];
 
 		if (x > wacom_data->prop.max_x || y > wacom_data->prop.max_y) {
-			dev_warn(dev, "Coordinates out of range x=%d, y=%d", x, y);
+			dev_warn_ratelimited(dev, "Coordinates out of range x=%d, y=%d\n", x, y);
+			return;
+		}
+
+		if (pressure > wacom_data->max_pressure) {
+			dev_warn_ratelimited(dev, "Pressure out of range %d\n", pressure);
 			return;
 		}
 
 		touchscreen_report_pos(wacom_data->input_dev, &wacom_data->prop, x, y, false);
 		input_report_abs(wacom_data->input_dev, ABS_PRESSURE, pressure);
-		input_report_abs(wacom_data->input_dev, ABS_DISTANCE, distance);
+
+		if (wacom_data->variant->msg_coord_num > 7)
+			input_report_abs(wacom_data->input_dev, ABS_DISTANCE, distance);
+
 		input_report_key(wacom_data->input_dev, BTN_STYLUS, side_button);
 		input_report_key(wacom_data->input_dev, BTN_TOUCH, touch);
 		input_report_key(wacom_data->input_dev, BTN_TOOL_PEN, !rubber);
@@ -183,7 +206,10 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 		input_sync(wacom_data->input_dev);
 	} else if (wacom_data->pen_proximity) {
 		input_report_abs(wacom_data->input_dev, ABS_PRESSURE, 0);
-		input_report_abs(wacom_data->input_dev, ABS_DISTANCE, 0);
+
+		if (wacom_data->variant->msg_coord_num > 7)
+			input_report_abs(wacom_data->input_dev, ABS_DISTANCE, 255);
+
 		input_report_key(wacom_data->input_dev, BTN_STYLUS, 0);
 		input_report_key(wacom_data->input_dev, BTN_TOUCH, 0);
 		input_report_key(wacom_data->input_dev, BTN_TOOL_PEN, 0);
@@ -203,74 +229,18 @@ static irqreturn_t wacom_w9000_interrupt(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
-static irqreturn_t wacom_w9000_interrupt_pen_insert(int irq, void *dev_id)
-{
-	struct wacom_w9000_data *wacom_data = dev_id;
-	struct device *dev = &wacom_data->client->dev;
-	int error;
-	bool pen_inserted;
-
-	pen_inserted = gpiod_get_value_cansleep(wacom_data->pen_inserted_gpio);
-
-	input_report_switch(wacom_data->input_dev, SW_PEN_INSERTED, pen_inserted);
-	input_sync(wacom_data->input_dev);
-
-	if (!pen_inserted && wacom_data->pen_inserted) {
-		error = wacom_w9000_power_on(wacom_data);
-		if (error)
-			return IRQ_HANDLED;
-	} else if (pen_inserted && !wacom_data->pen_inserted) {
-		wacom_w9000_power_off(wacom_data);
-	}
-
-	dev_dbg(dev, "Pen inserted changed from %d to %d", wacom_data->pen_inserted, pen_inserted);
-
-	wacom_data->pen_inserted = pen_inserted;
-
-	return IRQ_HANDLED;
-}
-
 static int wacom_w9000_open(struct input_dev *dev)
 {
 	struct wacom_w9000_data *wacom_data = input_get_drvdata(dev);
-	int error;
 
-	if (wacom_data->pen_inserted_gpio) {
-		wacom_data->pen_inserted = gpiod_get_value_cansleep(wacom_data->pen_inserted_gpio);
-
-		input_report_switch(wacom_data->input_dev, SW_PEN_INSERTED,
-				    wacom_data->pen_inserted);
-		input_sync(wacom_data->input_dev);
-
-		enable_irq(wacom_data->pen_insert_irq);
-	}
-
-	if (!wacom_data->pen_inserted) {
-		error = wacom_w9000_power_on(wacom_data);
-		if (error)
-			return error;
-	}
-
-	return 0;
+	return wacom_w9000_power_on(wacom_data);
 }
 
 static void wacom_w9000_close(struct input_dev *dev)
 {
 	struct wacom_w9000_data *wacom_data = input_get_drvdata(dev);
 
-	if (wacom_data->pen_inserted_gpio) {
-		disable_irq(wacom_data->pen_insert_irq);
-
-		wacom_data->pen_inserted = gpiod_get_value_cansleep(wacom_data->pen_inserted_gpio);
-
-		input_report_switch(wacom_data->input_dev, SW_PEN_INSERTED,
-				    wacom_data->pen_inserted);
-		input_sync(wacom_data->input_dev);
-	}
-
-	if (!wacom_data->pen_inserted) {
-		wacom_w9000_power_off(wacom_data);
-	}
+	wacom_w9000_power_off(wacom_data);
 }
 
 static int wacom_w9000_probe(struct i2c_client *client)
@@ -291,6 +261,10 @@ static int wacom_w9000_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	wacom_data->variant = i2c_get_match_data(client);
+	if (!wacom_data->variant) {
+		dev_err(dev, "No i2c match_data available\n");
+		return -EINVAL;
+	}
 
 	if (wacom_data->variant->cmd_query_num > CMD_QUERY_NUM_MAX ||
 	    wacom_data->variant->msg_coord_num > MSG_COORD_NUM_MAX) {
@@ -299,15 +273,13 @@ static int wacom_w9000_probe(struct i2c_client *client)
 		return -EINVAL;
 	}
 
+	if (wacom_data->variant->msg_coord_num < 7) {
+		dev_err(dev, "Length of coordinates message for %s too short\n",
+			wacom_data->variant->name);
+		return -EINVAL;
+	}
+
 	wacom_data->client = client;
-
-	input_dev = devm_input_allocate_device(dev);
-	if (!input_dev)
-		return -ENOMEM;
-
-	wacom_data->input_dev = input_dev;
-	input_set_drvdata(input_dev, wacom_data);
-
 	wacom_data->irq = client->irq;
 	i2c_set_clientdata(client, wacom_data);
 
@@ -320,11 +292,6 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	if (IS_ERR(wacom_data->flash_mode_gpio))
 		return dev_err_probe(dev, PTR_ERR(wacom_data->flash_mode_gpio),
 				     "Failed to get flash-mode gpio\n");
-
-	wacom_data->pen_inserted_gpio = devm_gpiod_get_optional(dev, "pen-inserted", GPIOD_IN);
-	if (IS_ERR(wacom_data->pen_inserted_gpio))
-		return dev_err_probe(dev, PTR_ERR(wacom_data->pen_inserted_gpio),
-				     "Failed to get pen-insert gpio\n");
 
 	wacom_data->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(wacom_data->reset_gpio))
@@ -347,9 +314,20 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	if (error)
 		return dev_err_probe(dev, error, "Failed to query\n");
 
+	error = devm_request_threaded_irq(dev, wacom_data->irq, NULL, wacom_w9000_interrupt,
+					  IRQF_ONESHOT | IRQF_NO_AUTOEN, client->name, wacom_data);
+	if (error)
+		return dev_err_probe(dev, error, "Failed to register interrupt\n");
+
+	input_dev = devm_input_allocate_device(dev);
+	if (!input_dev)
+		return -ENOMEM;
+
+	wacom_data->input_dev = input_dev;
+	input_set_drvdata(input_dev, wacom_data);
+
 	input_dev->name = wacom_data->variant->name;
 	input_dev->id.bustype = BUS_I2C;
-	input_dev->dev.parent = dev;
 	input_dev->id.vendor = 0x56a;
 	input_dev->id.version = wacom_data->fw_version;
 	input_dev->open = wacom_w9000_open;
@@ -363,7 +341,9 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	input_set_abs_params(input_dev, ABS_X, 0, wacom_data->prop.max_x, 4, 0);
 	input_set_abs_params(input_dev, ABS_Y, 0, wacom_data->prop.max_y, 4, 0);
 	input_set_abs_params(input_dev, ABS_PRESSURE, 0, wacom_data->max_pressure, 0, 0);
-	input_set_abs_params(input_dev, ABS_DISTANCE, 0, 255, 0, 0);
+
+	if (wacom_data->variant->msg_coord_num > 7)
+		input_set_abs_params(input_dev, ABS_DISTANCE, 0, 255, 0, 0);
 
 	touchscreen_parse_properties(input_dev, false, &wacom_data->prop);
 
@@ -371,40 +351,17 @@ static int wacom_w9000_probe(struct i2c_client *client)
 		 wacom_data->prop.max_x, wacom_data->prop.max_y);
 
 	error = device_property_read_u32(dev, "touchscreen-x-mm", &val);
-	if (!error)
-		input_abs_set_res(input_dev, ABS_X, wacom_data->prop.max_x / val);
+	if (!error && val)
+		input_abs_set_res(input_dev, wacom_data->prop.swap_x_y ? ABS_Y : ABS_X,
+				  wacom_data->prop.max_x / val);
 	error = device_property_read_u32(dev, "touchscreen-y-mm", &val);
-	if (!error)
-		input_abs_set_res(input_dev, ABS_Y, wacom_data->prop.max_y / val);
-
-	error = devm_request_threaded_irq(dev, wacom_data->irq, NULL, wacom_w9000_interrupt,
-					IRQF_ONESHOT | IRQF_NO_AUTOEN, client->name, wacom_data);
-	if (error) {
-		return dev_err_probe(dev, error, "Failed to register interrupt\n");
-	}
-
-	if (wacom_data->pen_inserted_gpio) {
-		wacom_data->pen_insert_irq = gpiod_to_irq(wacom_data->pen_inserted_gpio);
-		error = devm_request_threaded_irq(dev, wacom_data->pen_insert_irq, NULL,
-						wacom_w9000_interrupt_pen_insert, IRQF_ONESHOT |
-						IRQF_NO_AUTOEN | IRQF_TRIGGER_RISING |
-						IRQF_TRIGGER_FALLING, "wacom_pen_insert",
-						wacom_data);
-		if (error) {
-			return dev_err_probe(dev, error,
-					     "Failed to register pen-insert interrupt\n");
-		}
-
-		input_set_capability(input_dev, EV_SW, SW_PEN_INSERTED);
-	}
-	else {
-		wacom_data->pen_inserted = false;
-	}
+	if (!error && val)
+		input_abs_set_res(input_dev, wacom_data->prop.swap_x_y ? ABS_X : ABS_Y,
+				  wacom_data->prop.max_y / val);
 
 	error = input_register_device(wacom_data->input_dev);
-	if (error) {
+	if (error)
 		return dev_err_probe(dev, error, "Failed to register input device\n");
-	}
 
 	return 0;
 }
@@ -414,13 +371,10 @@ static int wacom_w9000_suspend(struct device *dev)
 	struct i2c_client *client = to_i2c_client(dev);
 	struct wacom_w9000_data *wacom_data = i2c_get_clientdata(client);
 
-	if (wacom_data->pen_inserted_gpio) {
-		disable_irq(wacom_data->pen_insert_irq);
-	}
+	guard(mutex)(&wacom_data->input_dev->mutex);
 
-	if (!wacom_data->pen_inserted) {
-		wacom_w9000_power_off(wacom_data);
-	}
+	if (input_device_enabled(wacom_data->input_dev))
+		return wacom_w9000_power_off(wacom_data);
 
 	return 0;
 }
@@ -429,55 +383,47 @@ static int wacom_w9000_resume(struct device *dev)
 {
 	struct i2c_client *client = to_i2c_client(dev);
 	struct wacom_w9000_data *wacom_data = i2c_get_clientdata(client);
-	int error = 0;
 
-	if (wacom_data->pen_inserted_gpio) {
-		wacom_data->pen_inserted = gpiod_get_value_cansleep(wacom_data->pen_inserted_gpio);
-		input_report_switch(wacom_data->input_dev, SW_PEN_INSERTED,
-				    wacom_data->pen_inserted);
-		input_sync(wacom_data->input_dev);
-		enable_irq(wacom_data->pen_insert_irq);
-	}
+	guard(mutex)(&wacom_data->input_dev->mutex);
 
-	if (!wacom_data->pen_inserted) {
-		error = wacom_w9000_power_on(wacom_data);
-	}
+	if (input_device_enabled(wacom_data->input_dev))
+		return wacom_w9000_power_on(wacom_data);
 
-	return error;
+	return 0;
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(wacom_w9000_pm, wacom_w9000_suspend, wacom_w9000_resume);
 
+static const struct wacom_w9000_variant w9002 = {
+	.cmd_query_num  = 9,
+	.msg_coord_num  = 7,
+	.name = "Wacom W9002 Digitizer",
+};
+
 static const struct wacom_w9000_variant w9007a_lt03 = {
 	.cmd_query_num	= 9,
 	.msg_coord_num	= 8,
-	.name = "Wacom W9007 LT03 Digitizer",
+	.name = "Wacom W9007A LT03 Digitizer",
 };
 
 static const struct wacom_w9000_variant w9007a_v1 = {
 	.cmd_query_num	= 9,
 	.msg_coord_num	= 12,
-	.name = "Wacom W9007 V1 Digitizer",
-};
-
-static const struct wacom_w9000_variant w9002_kona = {
-	.cmd_query_num  = 9,
-	.msg_coord_num  = 7,
-	.name = "Wacom W9002 KONA Digitizer",
+	.name = "Wacom W9007A V1 Digitizer",
 };
 
 static const struct of_device_id wacom_w9000_of_match[] = {
+	{ .compatible = "wacom,w9002", .data = &w9002 },
 	{ .compatible = "wacom,w9007a-lt03", .data = &w9007a_lt03, },
 	{ .compatible = "wacom,w9007a-v1", .data = &w9007a_v1, },
-	{ .compatible = "wacom,w9002-kona", .data = &w9002_kona, },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, wacom_w9000_of_match);
 
 static const struct i2c_device_id wacom_w9000_id[] = {
+	{ .name = "w9002", .driver_data = (kernel_ulong_t)&w9002 },
 	{ .name = "w9007a-lt03", .driver_data = (kernel_ulong_t)&w9007a_lt03 },
 	{ .name = "w9007a-v1", .driver_data = (kernel_ulong_t)&w9007a_v1 },
-	{ .name = "w9002-kona", .driver_data = (kernel_ulong_t)&w9002_kona },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, wacom_w9000_id);
@@ -493,7 +439,6 @@ static struct i2c_driver wacom_w9000_driver = {
 };
 module_i2c_driver(wacom_w9000_driver);
 
-/* Module information */
 MODULE_AUTHOR("Hendrik Noack <hendrik-noack@gmx.de>");
 MODULE_DESCRIPTION("Wacom W9000-series penabled touchscreen driver");
 MODULE_LICENSE("GPL");
