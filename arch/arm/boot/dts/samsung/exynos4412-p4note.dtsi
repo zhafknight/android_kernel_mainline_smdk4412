@@ -188,6 +188,7 @@
 		fuel-gauge@36 {
 			compatible = "maxim,max17042";
 			reg = <0x36>;
+			power-supplies = <&power_supply>;
 			pinctrl-0 = <&fuel_alert_irq>;
 			pinctrl-names = "default";
 			interrupt-parent = <&gpx2>;
@@ -238,6 +239,10 @@
 		power_supply: charger@6 {
 			compatible = "summit,smb347";
 			reg = <0x6>;
+			pinctrl-0 = <&charger_irq>;
+			pinctrl-names = "default";
+			interrupt-parent = <&gpm0>;
+			interrupts = <3 IRQ_TYPE_EDGE_BOTH>;
 			summit,enable-usb-charging;
 			summit,enable-charge-control = <SMB3XX_CHG_ENABLE_SW>;
 			summit,fast-voltage-threshold-microvolt = <2600000>;
@@ -1041,6 +1046,12 @@
 	led_bl_reset: led-bl-reset-pins {
 		samsung,pins = "gpm0-1";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	charger_irq: charger-irq-pins {
+		samsung,pins = "gpm0-3";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_F>;
 		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
 	};
 
