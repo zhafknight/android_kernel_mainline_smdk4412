@@ -687,7 +687,7 @@
 	non-removable;
 	vmmc-supply = <&vemmc_reg>;
 
-	pinctrl-0 = <&sd0_clk>, <&sd0_cmd>, <&sd0_bus8>;
+	pinctrl-0 = <&sd0_clk>, <&sd0_cmd>, <&sd0_bus4>, <&sd0_bus8>;
 	pinctrl-names = "default";
 
 	status = "okay";
