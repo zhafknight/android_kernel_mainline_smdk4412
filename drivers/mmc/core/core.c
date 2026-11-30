@@ -1862,6 +1862,8 @@ EXPORT_SYMBOL(mmc_erase);
 
 bool mmc_card_can_erase(struct mmc_card *card)
 {
+	if (card->quirks & MMC_QUIRK_ERASE_BROKEN)
+		return false;
 	return (card->csd.cmdclass & CCC_ERASE && card->erase_size);
 }
 EXPORT_SYMBOL(mmc_card_can_erase);
@@ -1869,7 +1871,7 @@ EXPORT_SYMBOL(mmc_card_can_erase);
 bool mmc_card_can_trim(struct mmc_card *card)
 {
 	return ((card->ext_csd.sec_feature_support & EXT_CSD_SEC_GB_CL_EN) &&
-		(!(card->quirks & MMC_QUIRK_TRIM_BROKEN)));
+		(!(card->quirks & (MMC_QUIRK_TRIM_BROKEN | MMC_QUIRK_ERASE_BROKEN))));
 }
 EXPORT_SYMBOL(mmc_card_can_trim);
 

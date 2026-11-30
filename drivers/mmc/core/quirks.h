@@ -110,24 +110,26 @@ static const struct mmc_fixup __maybe_unused mmc_blk_fixups[] = {
 	/*
 	 * On these Samsung MoviNAND parts, performing secure erase or
 	 * secure trim can result in unrecoverable corruption due to a
-	 * firmware bug.
+	 * firmware bug ("Galaxy S2 / Galaxy Note eMMC brick bug").  Do not
+	 * issue any erase class command to them at all: discard/erase/trim
+	 * from a wipe were what bricked devices in the field.
 	 */
 	MMC_FIXUP("M8G2FA", CID_MANFID_SAMSUNG, CID_OEMID_ANY, add_quirk_mmc,
-		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN),
+		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN | MMC_QUIRK_ERASE_BROKEN),
 	MMC_FIXUP("MAG4FA", CID_MANFID_SAMSUNG, CID_OEMID_ANY, add_quirk_mmc,
-		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN),
+		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN | MMC_QUIRK_ERASE_BROKEN),
 	MMC_FIXUP("MBG8FA", CID_MANFID_SAMSUNG, CID_OEMID_ANY, add_quirk_mmc,
-		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN),
+		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN | MMC_QUIRK_ERASE_BROKEN),
 	MMC_FIXUP("MCGAFA", CID_MANFID_SAMSUNG, CID_OEMID_ANY, add_quirk_mmc,
-		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN),
+		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN | MMC_QUIRK_ERASE_BROKEN),
 	MMC_FIXUP("VAL00M", CID_MANFID_SAMSUNG, CID_OEMID_ANY, add_quirk_mmc,
-		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN),
+		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN | MMC_QUIRK_ERASE_BROKEN),
 	MMC_FIXUP("VYL00M", CID_MANFID_SAMSUNG, CID_OEMID_ANY, add_quirk_mmc,
-		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN),
+		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN | MMC_QUIRK_ERASE_BROKEN),
 	MMC_FIXUP("KYL00M", CID_MANFID_SAMSUNG, CID_OEMID_ANY, add_quirk_mmc,
-		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN),
+		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN | MMC_QUIRK_ERASE_BROKEN),
 	MMC_FIXUP("VZL00M", CID_MANFID_SAMSUNG, CID_OEMID_ANY, add_quirk_mmc,
-		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN),
+		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN | MMC_QUIRK_ERASE_BROKEN),
 
 	/*
 	 *  On Some Kingston eMMCs, performing trim can result in
