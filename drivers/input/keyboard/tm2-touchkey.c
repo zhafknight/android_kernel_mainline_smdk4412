@@ -41,6 +41,7 @@ struct touchkey_variant {
 	u8 cmd_led_off;
 	bool no_reg;
 	bool fixed_regulator;
+	bool autocal;
 };
 
 struct tm2_touchkey_data {
@@ -86,6 +87,7 @@ static const struct touchkey_variant tc360_touchkey_variant = {
 static const struct touchkey_variant q1_touchkey_variant = {
 	.no_reg = true,
 	.fixed_regulator = true,
+	.autocal = true,
 	.cmd_led_on = TM2_TOUCHKEY_CMD_LED_ON,
 	.cmd_led_off = TM2_TOUCHKEY_CMD_LED_OFF,
 };
@@ -115,6 +117,43 @@ static int tm2_touchkey_led_brightness_set(struct led_classdev *led_dev,
 					  touchkey->variant->base_reg, data);
 }
 
+#define TM2_TOUCHKEY_CMD_AUTOCAL	0x50
+#define TM2_TOUCHKEY_BIT_AUTOCAL	BIT(7)
+
+/*
+ * The Q1 (GT-N7000) controller firmware must be told to calibrate after
+ * every power up; uncalibrated it reports phantom touches continuously.
+ */
+static void tm2_touchkey_autocal(struct tm2_touchkey_data *touchkey)
+{
+	struct i2c_client *client = touchkey->client;
+	u8 data[6];
+	int retry, ret;
+
+	for (retry = 0; retry < 3; retry++) {
+		ret = i2c_master_recv(client, data, 4);
+		if (ret < 0)
+			break;
+
+		data[0] = TM2_TOUCHKEY_CMD_AUTOCAL;
+		data[3] = 0x01;
+		ret = i2c_master_send(client, data, 4);
+		if (ret < 0)
+			break;
+
+		msleep(100);
+
+		ret = i2c_master_recv(client, data, 6);
+		if (ret < 0)
+			break;
+
+		if (data[5] & TM2_TOUCHKEY_BIT_AUTOCAL)
+			return;
+	}
+
+	dev_warn(&client->dev, "auto calibration failed: %d\n", ret);
+}
+
 static int tm2_touchkey_power_enable(struct tm2_touchkey_data *touchkey)
 {
 	int error;
@@ -126,6 +165,9 @@ static int tm2_touchkey_power_enable(struct tm2_touchkey_data *touchkey)
 
 	/* waiting for device initialization, at least 150ms */
 	msleep(150);
+
+	if (touchkey->variant->autocal)
+		tm2_touchkey_autocal(touchkey);
 
 	return 0;
 }
