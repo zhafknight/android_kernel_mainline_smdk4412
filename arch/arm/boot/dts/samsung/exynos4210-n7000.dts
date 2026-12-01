@@ -147,6 +147,7 @@
 			vdd-supply = <&vtouchled_reg>;
 
 			linux,keycodes = <KEY_APPSELECT KEY_BACK>;
+			label = "button-backlight";
 
 			pinctrl-0 = <&tkey_int>;
 			pinctrl-names = "default";
