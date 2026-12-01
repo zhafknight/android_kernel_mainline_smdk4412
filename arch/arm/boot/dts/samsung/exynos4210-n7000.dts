@@ -29,6 +29,25 @@
 		mmc2 = &sdhci_3;
 	};
 
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/*
+		 * Free gap between lk2nd (0x5c000000, 16 MiB) and the Samsung
+		 * bootloader's sec_log (0x5ea00000); survives a warm reboot so
+		 * recovery can read the previous boot's log from /sys/fs/pstore.
+		 */
+		ramoops@5e000000 {
+			compatible = "ramoops";
+			reg = <0x5e000000 0x100000>;
+			record-size = <0x20000>;
+			console-size = <0x40000>;
+			pmsg-size = <0x40000>;
+		};
+	};
+
 	chosen {
 		stdout-path = "serial2:115200n8";
 	};
