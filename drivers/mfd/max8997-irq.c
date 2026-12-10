@@ -112,14 +112,22 @@ static void max8997_irq_sync_unlock(struct irq_data *data)
 	for (i = 0; i < MAX8997_IRQ_GROUP_NR; i++) {
 		u8 mask_reg = max8997_mask_reg[i];
 		struct i2c_client *i2c = get_i2c(max8997, i);
+		u8 reg_val;
 
 		if (mask_reg == MAX8997_REG_INVALID ||
 				IS_ERR_OR_NULL(i2c))
 			continue;
 		max8997->irq_masks_cache[i] = max8997->irq_masks_cur[i];
 
-		max8997_write_reg(i2c, max8997_mask_reg[i],
-				max8997->irq_masks_cur[i]);
+		/*
+		 * MAX8997 MUIC INTMASK1..3 are inverted compared to PMIC
+		 * INT1MSK..4MSK: bit=1 unmasks (enables) the MUIC IRQ,
+		 * bit=0 masks (disables) it.
+		 */
+		reg_val = (i >= MUIC_INT1 && i <= MUIC_INT3) ?
+			  ~max8997->irq_masks_cur[i] :
+			  max8997->irq_masks_cur[i];
+		max8997_write_reg(i2c, max8997_mask_reg[i], reg_val);
 	}
 
 	mutex_unlock(&max8997->irqlock);
@@ -306,6 +314,7 @@ int max8997_irq_init(struct max8997_dev *max8997)
 	/* Mask individual interrupt sources */
 	for (i = 0; i < MAX8997_IRQ_GROUP_NR; i++) {
 		struct i2c_client *i2c;
+		u8 mask_val;
 
 		max8997->irq_masks_cur[i] = 0xff;
 		max8997->irq_masks_cache[i] = 0xff;
@@ -316,7 +325,19 @@ int max8997_irq_init(struct max8997_dev *max8997)
 		if (max8997_mask_reg[i] == MAX8997_REG_INVALID)
 			continue;
 
-		max8997_write_reg(i2c, max8997_mask_reg[i], 0xff);
+		/* MUIC INTMASK1..3 use 0=masked, PMIC INT1MSK..4MSK use 1=masked */
+		mask_val = (i >= MUIC_INT1 && i <= MUIC_INT3) ? 0x00 : 0xff;
+		max8997_write_reg(i2c, max8997_mask_reg[i], mask_val);
+	}
+
+	/* Clear any pending PMIC/MUIC interrupt flags left from bootloader */
+	{
+		u8 dummy[4];
+
+		max8997_bulk_read(max8997->i2c, MAX8997_REG_INT1, 4, dummy);
+		if (!IS_ERR_OR_NULL(max8997->muic))
+			max8997_bulk_read(max8997->muic, MAX8997_MUIC_REG_INT1,
+					  3, dummy);
 	}
 
 	for (i = 0; i < MAX8997_NUM_GPIO; i++) {
