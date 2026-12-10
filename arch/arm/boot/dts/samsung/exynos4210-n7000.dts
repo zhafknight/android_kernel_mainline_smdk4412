@@ -12,6 +12,7 @@
 
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/linux-event-codes.h>
+#include <dt-bindings/interrupt-controller/irq.h>
 
 / {
 	model = "Samsung Galaxy Note (GT-N7000)";
@@ -152,6 +153,49 @@
 		};
 	};
 
+	i2c-mhl {
+		compatible = "i2c-gpio";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		sda-gpios = <&gpy3 0 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpy3 2 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <5>;
+
+		sii9234: hdmi-bridge@39 {
+			compatible = "sil,sii9234";
+			reg = <0x39>;
+
+			avcc12-supply = <&mhl_en_reg>;
+			cvcc12-supply = <&mhl_en_reg>;
+			avcc33-supply = <&mhl_en_reg>;
+			iovcc18-supply = <&mhl_en_reg>;
+
+			reset-gpios = <&gpf3 4 GPIO_ACTIVE_LOW>;
+			mhl-sel-gpios = <&gpl0 1 GPIO_ACTIVE_HIGH>;
+
+			interrupt-parent = <&gpf3>;
+			interrupts = <5 IRQ_TYPE_LEVEL_HIGH>;
+			pinctrl-0 = <&mhl_int>;
+			pinctrl-names = "default";
+
+			extcon-name = "max8997-muic";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+
+					mhl_to_hdmi: endpoint {
+						remote-endpoint = <&hdmi_to_mhl>;
+					};
+				};
+			};
+		};
+	};
+
 	i2c-tkey {
 		compatible = "i2c-gpio";
 		#address-cells = <1>;
@@ -185,6 +229,15 @@
 		regulator-min-microvolt = <2200000>;
 		regulator-max-microvolt = <2200000>;
 		gpio = <&gpy3 1 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	mhl_en_reg: regulator-mhl-en {
+		compatible = "regulator-fixed";
+		regulator-name = "MHL_EN";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&gpl1 1 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 	};
 
@@ -329,6 +382,30 @@
 	status = "okay";
 };
 
+&hdmi {
+	hpd-gpios = <&gpx3 7 GPIO_ACTIVE_HIGH>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&hdmi_hpd>;
+	vdd-supply = <&vmipi_11v_reg>;
+	vdd_osc-supply = <&vmipi_18v_reg>;
+	vdd_pll-supply = <&vmipi_11v_reg>;
+	ddc = <&i2c_7>;
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@1 {
+			reg = <1>;
+
+			hdmi_to_mhl: endpoint {
+				remote-endpoint = <&mhl_to_hdmi>;
+			};
+		};
+	};
+};
+
 &hsotg {
 	dr_mode = "otg";
 	vusb_d-supply = <&vusb_reg>;
@@ -449,6 +526,7 @@
 				regulator-name = "VMIPI+VUSB_1.1V_C210";
 				regulator-min-microvolt = <1100000>;
 				regulator-max-microvolt = <1100000>;
+				regulator-always-on;
 			};
 
 			vmipi_18v_reg: LDO4 {
@@ -481,6 +559,7 @@
 				regulator-name = "VUSB+VDAC_3.3V_C210";
 				regulator-min-microvolt = <3300000>;
 				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
 			};
 
 			vccpda_reg: LDO9 {
@@ -639,6 +718,11 @@
 	pinctrl-0 = <&sleep0>;
 	pinctrl-names = "default";
 
+	mhl_int: mhl-int-pins {
+		samsung,pins = "gpf3-5";
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+	};
+
 	sleep0: sleep-state {
 		gpa0-0-pin {
 			samsung,pins = "gpa0-0";
@@ -723,6 +807,28 @@
 		samsung,pins = "gpx0-4";
 		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
 	};
+
+	hdmi_hpd: hdmi-hpd-pins {
+		samsung,pins = "gpx3-7";
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+	};
+};
+
+&i2c_7 {
+	samsung,i2c-sda-delay = <100>;
+	samsung,i2c-slave-addr = <0x10>;
+	samsung,i2c-max-bus-freq = <100000>;
+	pinctrl-0 = <&i2c7_bus>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+&i2c_8 {
+	status = "okay";
+};
+
+&mixer {
+	status = "okay";
 };
 
 &rtc {
