@@ -8,8 +8,10 @@
 
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/dma-buf.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iosys-map.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/sched.h>
@@ -253,6 +255,112 @@ static void s5p_mfc_handle_frame_all_extracted(struct s5p_mfc_ctx *ctx)
 	}
 }
 
+static void s5p_mfc_nv12mt_detile_plane(u8 *dst, unsigned int dst_stride,
+					const u8 *src, unsigned int w,
+					unsigned int h)
+{
+	unsigned int nx = ALIGN(w, 128) >> 6;
+	unsigned int ny = ALIGN(h, 32) >> 5;
+	unsigned int tx, ty, y;
+
+	for (ty = 0; ty < ny; ty++) {
+		unsigned int y_base = ty << 5;
+		unsigned int rows = min_t(unsigned int, 32, h - y_base);
+
+		for (tx = 0; tx < nx; tx++) {
+			unsigned int x_base = tx << 6;
+			unsigned int cols;
+			unsigned int tidx;
+			const u8 *tile;
+
+			if (x_base >= w)
+				break;
+			cols = min_t(unsigned int, 64, w - x_base);
+
+			if (ty & 1)
+				tidx = (ty - 1) * nx + tx + 2 + (tx & ~3U);
+			else if (ty + 1 < ny)
+				tidx = ty * nx + tx + ((tx + 2) & ~3U);
+			else
+				tidx = ty * nx + tx;
+
+			tile = src + (tidx << 11);
+			for (y = 0; y < rows; y++)
+				memcpy(dst + (y_base + y) * dst_stride + x_base,
+				       tile + (y << 6), cols);
+		}
+	}
+}
+
+void s5p_mfc_detile_work(struct work_struct *work)
+{
+	struct s5p_mfc_ctx *ctx = container_of(work, struct s5p_mfc_ctx,
+					       detile_work);
+	struct s5p_mfc_dev *dev = ctx->dev;
+	unsigned long flags;
+
+	for (;;) {
+		struct s5p_mfc_buf *dst_buf;
+		struct vb2_buffer *vb;
+		struct iosys_map map0 = IOSYS_MAP_INIT_VADDR(NULL);
+		struct iosys_map map1 = IOSYS_MAP_INIT_VADDR(NULL);
+		u8 *dst_y = NULL, *dst_uv = NULL;
+		bool mapped0 = false, mapped1 = false;
+		unsigned int w = ctx->img_width;
+		unsigned int h = ctx->img_height;
+		unsigned int stride_y = ctx->stride[0] ? ctx->stride[0] : ctx->buf_width;
+		unsigned int stride_uv = ctx->stride[1] ? ctx->stride[1] : ctx->buf_width;
+
+		spin_lock_irqsave(&dev->irqlock, flags);
+		if (list_empty(&ctx->detile_queue)) {
+			spin_unlock_irqrestore(&dev->irqlock, flags);
+			break;
+		}
+		dst_buf = list_first_entry(&ctx->detile_queue,
+					   struct s5p_mfc_buf, list);
+		list_del_init(&dst_buf->list);
+		spin_unlock_irqrestore(&dev->irqlock, flags);
+
+		vb = &dst_buf->b->vb2_buf;
+		if (!dst_buf->detile_err && dst_buf->shadow_luma.virt &&
+		    dst_buf->shadow_chroma.virt && w > 0 && h > 0) {
+			if (vb->memory == VB2_MEMORY_DMABUF && vb->planes[0].dbuf) {
+				if (dma_buf_vmap_unlocked(vb->planes[0].dbuf, &map0) == 0) {
+					dst_y = (u8 *)map0.vaddr + vb->planes[0].data_offset;
+					mapped0 = true;
+				}
+			} else {
+				dst_y = vb2_plane_vaddr(vb, 0);
+			}
+			if (vb->memory == VB2_MEMORY_DMABUF && vb->planes[1].dbuf) {
+				if (dma_buf_vmap_unlocked(vb->planes[1].dbuf, &map1) == 0) {
+					dst_uv = (u8 *)map1.vaddr + vb->planes[1].data_offset;
+					mapped1 = true;
+				}
+			} else {
+				dst_uv = vb2_plane_vaddr(vb, 1);
+			}
+
+			if (dst_y && dst_uv) {
+				s5p_mfc_nv12mt_detile_plane(dst_y, stride_y,
+							    dst_buf->shadow_luma.virt,
+							    w, h);
+				s5p_mfc_nv12mt_detile_plane(dst_uv, stride_uv,
+							    dst_buf->shadow_chroma.virt,
+							    w, h >> 1);
+			}
+
+			if (mapped0)
+				dma_buf_vunmap_unlocked(vb->planes[0].dbuf, &map0);
+			if (mapped1)
+				dma_buf_vunmap_unlocked(vb->planes[1].dbuf, &map1);
+		}
+
+		vb2_buffer_done(vb, dst_buf->detile_err ?
+				VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
+	}
+}
+
 static void s5p_mfc_handle_frame_copy_time(struct s5p_mfc_ctx *ctx)
 {
 	struct s5p_mfc_dev *dev = ctx->dev;
@@ -272,7 +380,7 @@ static void s5p_mfc_handle_frame_copy_time(struct s5p_mfc_ctx *ctx)
 	 */
 	src_buf = list_entry(ctx->src_queue.next, struct s5p_mfc_buf, list);
 	list_for_each_entry(dst_buf, &ctx->dst_queue, list) {
-		u32 addr = (u32)vb2_dma_contig_plane_dma_addr(&dst_buf->b->vb2_buf, 0);
+		u32 addr = (u32)dst_buf->cookie.raw.luma;
 
 		if (addr == dec_y_addr) {
 			dst_buf->b->timecode = src_buf->b->timecode;
@@ -337,7 +445,7 @@ static void s5p_mfc_handle_frame_new(struct s5p_mfc_ctx *ctx, unsigned int err)
 	 * check which vb2_buffer does it correspond to
 	 */
 	list_for_each_entry(dst_buf, &ctx->dst_queue, list) {
-		u32 addr = (u32)vb2_dma_contig_plane_dma_addr(&dst_buf->b->vb2_buf, 0);
+		u32 addr = (u32)dst_buf->cookie.raw.luma;
 
 		/* Check if this is the buffer we're looking for */
 		if (addr == dspl_y_addr) {
@@ -359,8 +467,14 @@ static void s5p_mfc_handle_frame_new(struct s5p_mfc_ctx *ctx, unsigned int err)
 			clear_bit(dst_buf->b->vb2_buf.index,
 							&ctx->dec_dst_flag);
 
-			vb2_buffer_done(&dst_buf->b->vb2_buf, err ?
-				VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
+			if (dst_buf->use_shadow) {
+				dst_buf->detile_err = (err != 0);
+				list_add_tail(&dst_buf->list, &ctx->detile_queue);
+				schedule_work(&ctx->detile_work);
+			} else {
+				vb2_buffer_done(&dst_buf->b->vb2_buf, err ?
+					VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
+			}
 
 			break;
 		}
@@ -805,6 +919,8 @@ static int s5p_mfc_open(struct file *file)
 	ctx->dev = dev;
 	INIT_LIST_HEAD(&ctx->src_queue);
 	INIT_LIST_HEAD(&ctx->dst_queue);
+	INIT_LIST_HEAD(&ctx->detile_queue);
+	INIT_WORK(&ctx->detile_work, s5p_mfc_detile_work);
 	ctx->src_queue_cnt = 0;
 	ctx->dst_queue_cnt = 0;
 	ctx->is_422 = 0;
@@ -976,6 +1092,7 @@ static int s5p_mfc_release(struct file *file)
 	mfc_debug_enter();
 	if (dev)
 		mutex_lock(&dev->mfc_mutex);
+	cancel_work_sync(&ctx->detile_work);
 	vb2_queue_release(&ctx->vq_src);
 	vb2_queue_release(&ctx->vq_dst);
 	if (dev) {
@@ -1750,4 +1867,5 @@ module_platform_driver(s5p_mfc_driver);
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Kamil Debski <k.debski@samsung.com>");
 MODULE_DESCRIPTION("Samsung S5P Multi Format Codec V4L2 driver");
+MODULE_IMPORT_NS("DMA_BUF");
 
