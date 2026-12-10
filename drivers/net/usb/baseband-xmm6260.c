@@ -22,6 +22,11 @@
 #include <linux/usb.h>
 
 #define BASEBAND_XMM_INIT_DELAY		5000
+#define BASEBAND_XMM_BOOT_DELAY		2500
+#define BASEBAND_XMM_MAX_RETRIES	3
+
+#define BASEBAND_VENDOR_ID_INFINEON	0x058b
+#define BASEBAND_PRODUCT_ID_XMM6260_BOOT 0x0041
 
 #define BASEBAND_PRODUCT_ID_XMM6260	0x0020
 #define BASEBAND_VENDOR_ID_COMNEON	0x1519
@@ -41,7 +46,10 @@ struct baseband_xmm_data {
 	struct phy *mphy;
 
 	struct gpio_desc *reset_gpio;
+	struct gpio_desc *reset_req_gpio;
 	struct gpio_desc *enable_gpio;
+	struct gpio_desc *pda_active_gpio;
+	struct gpio_desc *active_state_gpio;
 
 	struct gpio_desc *ipc_cp_gpio;
 	struct gpio_desc *ipc_ap_gpio;
@@ -49,10 +57,13 @@ struct baseband_xmm_data {
 	struct regulator *vbat_supply;
 
 	struct delayed_work modem_work;
+	struct delayed_work boot_work;
 	struct notifier_block nb;
 
 	enum ipc_ap_wake_state ap_state;
 
+	unsigned int boot_retries;
+	bool vbat_enabled;
 	bool powered; /* tracks usb bus state */
 	bool inited; /* tracks modem state */
 };
@@ -68,11 +79,16 @@ static int baseband_xmm_usb_notifier_call(struct notifier_block *nb,
 
 	switch (action) {
 	case USB_DEVICE_ADD:
-		/* Infineon XMM6260 ID 1519:0020 */
-		if (vendor == BASEBAND_VENDOR_ID_COMNEON &&
-		    product == BASEBAND_PRODUCT_ID_XMM6260) {
-			cancel_delayed_work_sync(&priv->modem_work);
+		/* Infineon XMM6260 boot (058b:0041) or main (1519:0020) */
+		if ((vendor == BASEBAND_VENDOR_ID_COMNEON &&
+		     product == BASEBAND_PRODUCT_ID_XMM6260) ||
+		    (vendor == BASEBAND_VENDOR_ID_INFINEON &&
+		     product == BASEBAND_PRODUCT_ID_XMM6260_BOOT)) {
+			dev_info(priv->dev, "XMM6260 modem enumerated (%04x:%04x)\n",
+				 vendor, product);
 			priv->inited = true;
+			cancel_delayed_work(&priv->modem_work);
+			cancel_delayed_work(&priv->boot_work);
 		}
 		break;
 	}
@@ -84,24 +100,52 @@ static void baseband_xmm_reset(struct baseband_xmm_data *priv)
 {
 	int ret;
 
-	ret = regulator_enable(priv->vbat_supply);
-	if (ret)
-		dev_err(priv->dev, "failed to enable vbat power supply\n");
+	if (!priv->vbat_enabled) {
+		ret = regulator_enable(priv->vbat_supply);
+		if (ret)
+			dev_err(priv->dev, "failed to enable vbat power supply\n");
+		else
+			priv->vbat_enabled = true;
+	}
 
 	gpiod_set_value_cansleep(priv->enable_gpio, 0);
-	msleep(50);
-
+	gpiod_set_value_cansleep(priv->pda_active_gpio, 0);
+	gpiod_set_value_cansleep(priv->active_state_gpio, 0);
 	gpiod_set_value_cansleep(priv->reset_gpio, 1);
-	msleep(200);
-	gpiod_set_value_cansleep(priv->reset_gpio, 0);
+	gpiod_set_value_cansleep(priv->reset_req_gpio, 1);
+	msleep(500);
 
-	msleep(50);
+	gpiod_set_value_cansleep(priv->reset_gpio, 0);
+	udelay(160);
+	gpiod_set_value_cansleep(priv->reset_req_gpio, 0);
+	udelay(160);
 
 	/* falling edge trigger to CP */
 	gpiod_set_value_cansleep(priv->enable_gpio, 1);
-	usleep_range(50, 100);
+	usleep_range(60, 100);
 	gpiod_set_value_cansleep(priv->enable_gpio, 0);
 	msleep(20);
+
+	gpiod_set_value_cansleep(priv->pda_active_gpio, 1);
+	gpiod_set_value_cansleep(priv->active_state_gpio, 1);
+}
+
+static void baseband_xmm_boot_work(struct work_struct *work)
+{
+	struct baseband_xmm_data *priv =
+		container_of(work, struct baseband_xmm_data, boot_work.work);
+
+	if (priv->inited)
+		return;
+
+	dev_info(priv->dev, "resetting XMM6260 modem (attempt %u/%u)\n",
+		 priv->boot_retries + 1, BASEBAND_XMM_MAX_RETRIES);
+	baseband_xmm_reset(priv);
+	priv->boot_retries++;
+
+	if (priv->boot_retries < BASEBAND_XMM_MAX_RETRIES)
+		schedule_delayed_work(&priv->boot_work,
+				      msecs_to_jiffies(BASEBAND_XMM_INIT_DELAY));
 }
 
 static int baseband_xmm_set_block(void *data, bool blocked)
@@ -114,8 +158,14 @@ static int baseband_xmm_set_block(void *data, bool blocked)
 
 			msleep(500);
 
+			gpiod_set_value_cansleep(priv->pda_active_gpio, 0);
+			gpiod_set_value_cansleep(priv->active_state_gpio, 0);
+			gpiod_set_value_cansleep(priv->reset_req_gpio, 1);
 			gpiod_set_value_cansleep(priv->reset_gpio, 1);
-			regulator_disable(priv->vbat_supply);
+			if (priv->vbat_enabled) {
+				regulator_disable(priv->vbat_supply);
+				priv->vbat_enabled = false;
+			}
 
 			priv->powered = false;
 			priv->inited = false;
@@ -137,6 +187,101 @@ static int baseband_xmm_set_block(void *data, bool blocked)
 static const struct rfkill_ops baseband_xmm_rfkill_ops = {
 	.set_block = baseband_xmm_set_block,
 };
+
+static ssize_t active_state_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	struct baseband_xmm_data *priv = dev_get_drvdata(dev);
+	int val = priv->active_state_gpio ?
+		  gpiod_get_value_cansleep(priv->active_state_gpio) : -1;
+
+	return sysfs_emit(buf, "%d\n", val);
+}
+
+static ssize_t active_state_store(struct device *dev,
+				  struct device_attribute *attr,
+				  const char *buf, size_t count)
+{
+	struct baseband_xmm_data *priv = dev_get_drvdata(dev);
+	unsigned int val;
+
+	if (kstrtouint(buf, 0, &val))
+		return -EINVAL;
+
+	if (priv->active_state_gpio)
+		gpiod_set_value_cansleep(priv->active_state_gpio, !!val);
+
+	return count;
+}
+static DEVICE_ATTR(active_state, 0664, active_state_show, active_state_store);
+
+static ssize_t ap_wake_show(struct device *dev,
+			    struct device_attribute *attr, char *buf)
+{
+	struct baseband_xmm_data *priv = dev_get_drvdata(dev);
+	int val = priv->ipc_ap_gpio ?
+		  gpiod_get_value_cansleep(priv->ipc_ap_gpio) : -1;
+
+	return sysfs_emit(buf, "%d\n", val);
+}
+static DEVICE_ATTR_RO(ap_wake);
+
+static ssize_t cp_wake_show(struct device *dev,
+			    struct device_attribute *attr, char *buf)
+{
+	struct baseband_xmm_data *priv = dev_get_drvdata(dev);
+	int val = priv->ipc_cp_gpio ?
+		  gpiod_get_value_cansleep(priv->ipc_cp_gpio) : -1;
+
+	return sysfs_emit(buf, "%d\n", val);
+}
+
+static ssize_t cp_wake_store(struct device *dev,
+			     struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct baseband_xmm_data *priv = dev_get_drvdata(dev);
+	unsigned int val;
+
+	if (kstrtouint(buf, 0, &val))
+		return -EINVAL;
+
+	if (priv->ipc_cp_gpio)
+		gpiod_set_value_cansleep(priv->ipc_cp_gpio, !!val);
+
+	return count;
+}
+static DEVICE_ATTR(cp_wake, 0664, cp_wake_show, cp_wake_store);
+
+static ssize_t reset_store(struct device *dev,
+			   struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	struct baseband_xmm_data *priv = dev_get_drvdata(dev);
+	unsigned int val;
+
+	if (kstrtouint(buf, 0, &val))
+		return -EINVAL;
+
+	if (val) {
+		cancel_delayed_work_sync(&priv->boot_work);
+		priv->inited = false;
+		priv->powered = false;
+		baseband_xmm_reset(priv);
+	}
+
+	return count;
+}
+static DEVICE_ATTR(reset, 0220, NULL, reset_store);
+
+static struct attribute *baseband_xmm_attrs[] = {
+	&dev_attr_active_state.attr,
+	&dev_attr_ap_wake.attr,
+	&dev_attr_cp_wake.attr,
+	&dev_attr_reset.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(baseband_xmm);
 
 static void baseband_xmm_work(struct work_struct *work)
 {
@@ -224,11 +369,29 @@ static int baseband_xmm_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(priv->reset_gpio),
 				     "failed to get reset GPIO\n");
 
+	priv->reset_req_gpio = devm_gpiod_get_optional(dev, "reset-req",
+						       GPIOD_OUT_LOW);
+	if (IS_ERR(priv->reset_req_gpio))
+		return dev_err_probe(dev, PTR_ERR(priv->reset_req_gpio),
+				     "failed to get reset-req GPIO\n");
+
 	priv->enable_gpio = devm_gpiod_get_optional(dev, "enable",
 						    GPIOD_OUT_LOW);
 	if (IS_ERR(priv->enable_gpio))
 		return dev_err_probe(dev, PTR_ERR(priv->enable_gpio),
 				     "failed to get enable GPIO\n");
+
+	priv->pda_active_gpio = devm_gpiod_get_optional(dev, "pda-active",
+							GPIOD_OUT_LOW);
+	if (IS_ERR(priv->pda_active_gpio))
+		return dev_err_probe(dev, PTR_ERR(priv->pda_active_gpio),
+				     "failed to get pda-active GPIO\n");
+
+	priv->active_state_gpio = devm_gpiod_get_optional(dev, "active-state",
+							  GPIOD_OUT_LOW);
+	if (IS_ERR(priv->active_state_gpio))
+		return dev_err_probe(dev, PTR_ERR(priv->active_state_gpio),
+				     "failed to get active-state GPIO\n");
 
 	/* CP - AP connections */
 	priv->ipc_cp_gpio = devm_gpiod_get_optional(dev, "cp-wake",
@@ -258,6 +421,7 @@ static int baseband_xmm_probe(struct platform_device *pdev)
 	priv->inited = false;
 
 	devm_delayed_work_autocancel(dev, &priv->modem_work, baseband_xmm_work);
+	devm_delayed_work_autocancel(dev, &priv->boot_work, baseband_xmm_boot_work);
 
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
@@ -294,8 +458,8 @@ static int baseband_xmm_probe(struct platform_device *pdev)
 	priv->nb.notifier_call = baseband_xmm_usb_notifier_call;
 	usb_register_notify(&priv->nb);
 
-	baseband_xmm_reset(priv);
 	priv->powered = false;
+	priv->boot_retries = 0;
 
 	return 0;
 }
@@ -310,8 +474,14 @@ static void baseband_xmm_remove(struct platform_device *pdev)
 	usb_unregister_notify(&priv->nb);
 	phy_power_off(priv->mphy);
 
+	gpiod_set_value_cansleep(priv->pda_active_gpio, 0);
+	gpiod_set_value_cansleep(priv->active_state_gpio, 0);
+	gpiod_set_value_cansleep(priv->reset_req_gpio, 1);
 	gpiod_set_value_cansleep(priv->reset_gpio, 1);
-	regulator_disable(priv->vbat_supply);
+	if (priv->vbat_enabled) {
+		regulator_disable(priv->vbat_supply);
+		priv->vbat_enabled = false;
+	}
 }
 
 static const struct of_device_id baseband_xmm_match[] = {
@@ -324,6 +494,7 @@ static struct platform_driver baseband_xmm_driver = {
 	.driver = {
 		.name = "baseband-xmm6260",
 		.of_match_table = baseband_xmm_match,
+		.dev_groups = baseband_xmm_groups,
 	},
 	.probe = baseband_xmm_probe,
 	.remove = baseband_xmm_remove,
