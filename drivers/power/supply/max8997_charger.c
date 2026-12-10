@@ -33,17 +33,26 @@
 struct charger_data {
 	struct device *dev;
 	struct max8997_dev *iodev;
+	struct power_supply_desc psy_desc;
 	struct power_supply *battery;
 	struct regulator *reg;
 	struct extcon_dev *edev;
 	struct notifier_block extcon_nb;
 	struct work_struct extcon_work;
+	int current_limit;
+	bool reg_enabled;
+};
+
+static char *max8997_supplied_to[] = {
+	"max170xx_battery",
 };
 
 static enum power_supply_property max8997_battery_props[] = {
 	POWER_SUPPLY_PROP_STATUS, /* "FULL", "CHARGING" or "DISCHARGING". */
 	POWER_SUPPLY_PROP_PRESENT, /* the presence of battery */
 	POWER_SUPPLY_PROP_ONLINE, /* charger is active or not */
+	POWER_SUPPLY_PROP_CURRENT_MAX,
+	POWER_SUPPLY_PROP_VOLTAGE_MAX,
 };
 
 /* Note that the charger control is done by a current regulator "CHARGER" */
@@ -58,6 +67,10 @@ static int max8997_battery_get_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
+		if (!IS_ERR_OR_NULL(charger->edev) && charger->current_limit <= 0) {
+			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+			break;
+		}
 		val->intval = 0;
 		ret = max8997_read_reg(i2c, MAX8997_REG_STATUS4, &reg);
 		if (ret)
@@ -80,6 +93,10 @@ static int max8997_battery_get_property(struct power_supply *psy,
 
 		break;
 	case POWER_SUPPLY_PROP_ONLINE:
+		if (!IS_ERR_OR_NULL(charger->edev)) {
+			val->intval = charger->current_limit > 0 ? 1 : 0;
+			break;
+		}
 		val->intval = 0;
 		ret = max8997_read_reg(i2c, MAX8997_REG_STATUS4, &reg);
 		if (ret)
@@ -87,6 +104,12 @@ static int max8997_battery_get_property(struct power_supply *psy,
 		if (reg & DCINOK_MASK)
 			val->intval = 1;
 
+		break;
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+		val->intval = charger->current_limit > 0 ? charger->current_limit : 0;
+		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+		val->intval = charger->current_limit > 0 ? 5000000 : 0;
 		break;
 	default:
 		return -EINVAL;
@@ -101,43 +124,62 @@ static void max8997_battery_extcon_evt_worker(struct work_struct *work)
 	    container_of(work, struct charger_data, extcon_work);
 	struct extcon_dev *edev = charger->edev;
 	int current_limit;
+	enum power_supply_type psy_type = POWER_SUPPLY_TYPE_USB;
 
 	if (extcon_get_state(edev, EXTCON_CHG_USB_SDP) > 0) {
 		dev_dbg(charger->dev, "USB SDP charger is connected\n");
 		current_limit = 450000;
+		psy_type = POWER_SUPPLY_TYPE_USB;
 	} else if (extcon_get_state(edev, EXTCON_CHG_USB_DCP) > 0) {
 		dev_dbg(charger->dev, "USB DCP charger is connected\n");
-		current_limit = 650000;
+		current_limit = 950000;
+		psy_type = POWER_SUPPLY_TYPE_MAINS;
 	} else if (extcon_get_state(edev, EXTCON_CHG_USB_FAST) > 0) {
 		dev_dbg(charger->dev, "USB FAST charger is connected\n");
-		current_limit = 650000;
+		current_limit = 950000;
+		psy_type = POWER_SUPPLY_TYPE_MAINS;
 	} else if (extcon_get_state(edev, EXTCON_CHG_USB_SLOW) > 0) {
 		dev_dbg(charger->dev, "USB SLOW charger is connected\n");
 		current_limit = 650000;
+		psy_type = POWER_SUPPLY_TYPE_MAINS;
 	} else if (extcon_get_state(edev, EXTCON_CHG_USB_CDP) > 0) {
 		dev_dbg(charger->dev, "USB CDP charger is connected\n");
-		current_limit = 650000;
+		current_limit = 950000;
+		psy_type = POWER_SUPPLY_TYPE_USB;
 	} else {
 		dev_dbg(charger->dev, "USB charger is disconnected\n");
 		current_limit = -1;
+		psy_type = POWER_SUPPLY_TYPE_USB;
 	}
+
+	charger->psy_desc.type = psy_type;
+	charger->current_limit = current_limit;
 
 	if (current_limit > 0) {
 		int ret = regulator_set_current_limit(charger->reg, current_limit, current_limit);
 
 		if (ret) {
 			dev_err(charger->dev, "failed to set current limit: %d\n", ret);
-			return;
+			goto out_notify;
 		}
-		ret = regulator_enable(charger->reg);
-		if (ret)
-			dev_err(charger->dev, "failed to enable regulator: %d\n", ret);
-	} else {
-		int ret  = regulator_disable(charger->reg);
+		if (!charger->reg_enabled) {
+			ret = regulator_enable(charger->reg);
+			if (ret)
+				dev_err(charger->dev, "failed to enable regulator: %d\n", ret);
+			else
+				charger->reg_enabled = true;
+		}
+	} else if (charger->reg_enabled) {
+		int ret = regulator_disable(charger->reg);
 
 		if (ret)
 			dev_err(charger->dev, "failed to disable regulator: %d\n", ret);
+		else
+			charger->reg_enabled = false;
 	}
+
+out_notify:
+	power_supply_changed(charger->battery);
 }
 
 static int max8997_battery_extcon_evt(struct notifier_block *nb,
@@ -151,7 +193,7 @@ static int max8997_battery_extcon_evt(struct notifier_block *nb,
 
 static const struct power_supply_desc max8997_battery_desc = {
 	.name		= "max8997_pmic",
-	.type		= POWER_SUPPLY_TYPE_BATTERY,
+	.type		= POWER_SUPPLY_TYPE_USB,
 	.get_property	= max8997_battery_get_property,
 	.properties	= max8997_battery_props,
 	.num_properties	= ARRAY_SIZE(max8997_battery_props),
@@ -221,11 +263,14 @@ static int max8997_battery_probe(struct platform_device *pdev)
 
 	charger->dev = &pdev->dev;
 	charger->iodev = iodev;
+	charger->psy_desc = max8997_battery_desc;
 
 	psy_cfg.drv_data = charger;
+	psy_cfg.supplied_to = max8997_supplied_to;
+	psy_cfg.num_supplicants = ARRAY_SIZE(max8997_supplied_to);
 
 	charger->battery = devm_power_supply_register(&pdev->dev,
-						 &max8997_battery_desc,
+						 &charger->psy_desc,
 						 &psy_cfg);
 	if (IS_ERR(charger->battery)) {
 		dev_err(&pdev->dev, "failed: power supply register\n");
@@ -262,6 +307,7 @@ static int max8997_battery_probe(struct platform_device *pdev)
 			dev_err(&pdev->dev, "failed to register extcon notifier\n");
 			return ret;
 		}
+		schedule_work(&charger->extcon_work);
 	}
 
 	return 0;
