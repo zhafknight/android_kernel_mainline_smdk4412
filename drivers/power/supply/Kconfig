@@ -857,6 +857,13 @@ config CHARGER_RK817
 	help
 	  Say Y to include support for Rockchip RK817 Battery Charger.
 
+config CHARGER_SMB328A
+	tristate "Summit Microelectronics SMB328A Battery Charger"
+	depends on I2C && EXTCON
+	help
+	  Say Y to include support for Summit Microelectronics SMB328A
+	  battery charger (used on Samsung Galaxy Note GT-N7000).
+
 config CHARGER_SMB347
 	tristate "Summit Microelectronics SMB3XX Battery Charger"
 	depends on I2C
