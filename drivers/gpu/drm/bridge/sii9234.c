@@ -172,6 +172,7 @@ struct sii9234 {
 	struct drm_bridge bridge;
 	struct device *dev;
 	struct gpio_desc *gpio_reset;
+	struct gpio_desc *gpio_mhl_sel;
 	struct regulator_bulk_data supplies[4];
 	struct extcon_dev *extcon;
 	struct notifier_block extcon_nb;
@@ -598,9 +599,15 @@ static void sii9234_cable_in(struct sii9234 *ctx)
 	mutex_lock(&ctx->lock);
 	if (ctx->state != ST_OFF)
 		goto unlock;
+	dev_info(ctx->dev, "MHL cable attached\n");
+	if (ctx->gpio_mhl_sel)
+		gpiod_set_value_cansleep(ctx->gpio_mhl_sel, 1);
 	ret = sii9234_hw_on(ctx);
-	if (ret < 0)
+	if (ret < 0) {
+		if (ctx->gpio_mhl_sel)
+			gpiod_set_value_cansleep(ctx->gpio_mhl_sel, 0);
 		goto unlock;
+	}
 
 	sii9234_hw_reset(ctx);
 	sii9234_goto_d3(ctx);
@@ -618,10 +625,13 @@ static void sii9234_cable_out(struct sii9234 *ctx)
 	if (ctx->state == ST_OFF)
 		goto unlock;
 
+	dev_info(ctx->dev, "MHL cable detached\n");
 	disable_irq(to_i2c_client(ctx->dev)->irq);
 	tpi_writeb(ctx, TPI_DPD_REG, 0);
 	/* Turn on&off hpd feature for only QCT HDMI */
 	sii9234_hw_off(ctx);
+	if (ctx->gpio_mhl_sel)
+		gpiod_set_value_cansleep(ctx->gpio_mhl_sel, 0);
 
 	ctx->state = ST_OFF;
 
@@ -660,7 +670,7 @@ static enum sii9234_state sii9234_rgnd_ready_irq(struct sii9234 *ctx)
 		dev_warn(ctx->dev, "RGND is not 1k\n");
 		return ST_RGND_INIT;
 	}
-	dev_dbg(ctx->dev, "RGND 1K!!\n");
+	dev_info(ctx->dev, "RGND 1K!!\n");
 	mhl_tx_writebm(ctx, MHL_TX_DISC_CTRL4_REG, ~0, 0x8C);
 	mhl_tx_writeb(ctx, MHL_TX_DISC_CTRL5_REG, 0x77);
 	mhl_tx_writebm(ctx, MHL_TX_DISC_CTRL6_REG, ~0, 0x05);
@@ -673,7 +683,7 @@ static enum sii9234_state sii9234_rgnd_ready_irq(struct sii9234 *ctx)
 
 static enum sii9234_state sii9234_mhl_established(struct sii9234 *ctx)
 {
-	dev_dbg(ctx->dev, "mhl est interrupt\n");
+	dev_info(ctx->dev, "mhl est interrupt\n");
 
 	/* Discovery override */
 	mhl_tx_writeb(ctx, MHL_TX_MHLTX_CTL1_REG, 0x10);
@@ -701,9 +711,11 @@ static enum sii9234_state sii9234_hpd_change(struct sii9234 *ctx)
 
 	if (value & SET_HPD_DOWNSTREAM) {
 		/* Downstream HPD High, Enable TMDS */
+		dev_info(ctx->dev, "Downstream HPD HIGH, enabling TMDS\n");
 		sii9234_tmds_control(ctx, true);
 	} else {
 		/* Downstream HPD Low, Disable TMDS */
+		dev_info(ctx->dev, "Downstream HPD LOW, disabling TMDS\n");
 		sii9234_tmds_control(ctx, false);
 	}
 
@@ -835,6 +847,12 @@ static int sii9234_init_resources(struct sii9234 *ctx,
 		return dev_err_probe(ctx->dev, PTR_ERR(ctx->gpio_reset),
 				     "failed to get reset gpio from DT\n");
 
+	ctx->gpio_mhl_sel = devm_gpiod_get_optional(ctx->dev, "mhl-sel",
+						    GPIOD_OUT_LOW);
+	if (IS_ERR(ctx->gpio_mhl_sel))
+		return dev_err_probe(ctx->dev, PTR_ERR(ctx->gpio_mhl_sel),
+				     "failed to get mhl-sel gpio from DT\n");
+
 	ctx->supplies[0].supply = "avcc12";
 	ctx->supplies[1].supply = "avcc33";
 	ctx->supplies[2].supply = "iovcc18";
@@ -899,26 +917,34 @@ static int sii9234_extcon_notifier(struct notifier_block *self,
 
 static int sii9234_extcon_init(struct sii9234 *ctx)
 {
-	struct extcon_dev *edev;
+	struct extcon_dev *edev = NULL;
 	struct device_node *musb, *muic;
+	const char *extcon_name;
 	int ret;
 
-	/* Get micro-USB connector node */
-	musb = of_graph_get_remote_node(ctx->dev->of_node, 1, -1);
-	/* Then get micro-USB Interface Controller node */
-	muic = of_get_next_parent(musb);
+	if (of_property_read_string(ctx->dev->of_node, "extcon-name",
+				    &extcon_name) == 0) {
+		edev = extcon_get_extcon_dev(extcon_name);
+		if (IS_ERR_OR_NULL(edev))
+			return -EPROBE_DEFER;
+	} else {
+		/* Get micro-USB connector node */
+		musb = of_graph_get_remote_node(ctx->dev->of_node, 1, -1);
+		/* Then get micro-USB Interface Controller node */
+		muic = of_get_next_parent(musb);
 
-	if (!muic) {
-		dev_info(ctx->dev,
-			 "no extcon found, switching to 'always on' mode\n");
-		return 0;
-	}
+		if (!muic) {
+			dev_info(ctx->dev,
+				 "no extcon found, switching to 'always on' mode\n");
+			return 0;
+		}
 
-	edev = extcon_find_edev_by_node(muic);
-	of_node_put(muic);
-	if (IS_ERR(edev)) {
-		return dev_err_probe(ctx->dev, PTR_ERR(edev),
-			      "invalid or missing extcon\n");
+		edev = extcon_find_edev_by_node(muic);
+		of_node_put(muic);
+		if (IS_ERR(edev)) {
+			return dev_err_probe(ctx->dev, PTR_ERR(edev),
+					     "invalid or missing extcon\n");
+		}
 	}
 
 	ctx->extcon = edev;
@@ -929,6 +955,8 @@ static int sii9234_extcon_init(struct sii9234 *ctx)
 		dev_err(ctx->dev, "failed to register notifier for MHL\n");
 		return ret;
 	}
+
+	schedule_work(&ctx->extcon_wq);
 
 	return 0;
 }
