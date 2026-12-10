@@ -12,18 +12,21 @@
 #include <linux/of_fdt.h>
 #include <linux/platform_device.h>
 #include <linux/irqchip.h>
+#include <linux/string.h>
 #include <linux/soc/samsung/exynos-regs-pmu.h>
 
 #include <asm/cacheflush.h>
 #include <asm/hardware/cache-l2x0.h>
 #include <asm/mach/arch.h>
 #include <asm/mach/map.h>
+#include <asm/setup.h>
 
 #include "common.h"
 
 #define S3C_ADDR_BASE	0xF6000000
 #define S3C_ADDR(x)	((void __iomem __force *)S3C_ADDR_BASE + (x))
 #define S5P_VA_CHIPID	S3C_ADDR(0x02000000)
+#define S5P_VA_PMU_EARLY S3C_ADDR(0x02001000)
 
 static struct platform_device exynos_cpuidle = {
 	.name              = "exynos_cpuidle",
@@ -88,6 +91,56 @@ static int __init exynos_fdt_map_chipid(unsigned long node, const char *uname,
 	return 1;
 }
 
+static int __init exynos_fdt_check_sec_lpm(unsigned long node, const char *uname,
+					   int depth, void *data)
+{
+	static const char charger_arg[] = " androidboot.mode=charger";
+	struct map_desc iodesc;
+	const __be32 *reg;
+	u32 inform2;
+	int len;
+
+	if (!of_flat_dt_is_compatible(node, "samsung,exynos4210-pmu"))
+		return 0;
+
+	if (!of_get_flat_dt_prop(node, "samsung,sec-reboot-lk2nd", NULL) &&
+	    !of_get_flat_dt_prop(node, "samsung,sec-reboot", NULL))
+		return 0;
+
+	reg = of_get_flat_dt_prop(node, "reg", &len);
+	if (!reg || len < (int)(sizeof(__be32) * 2))
+		return 0;
+
+	iodesc.pfn = __phys_to_pfn(be32_to_cpu(reg[0]));
+	iodesc.length = SZ_4K - 1;
+	iodesc.virtual = (unsigned long)S5P_VA_PMU_EARLY;
+	iodesc.type = MT_DEVICE;
+	iotable_init(&iodesc, 1);
+
+	inform2 = readl_relaxed(S5P_VA_PMU_EARLY + S5P_INFORM2);
+	pr_info("exynos: S5P_INFORM2=0x%08x\n", inform2);
+
+	/*
+	 * Samsung SBL sets S5P_INFORM2=1 when booting with a charger attached
+	 * from power-off (LPM charging). lk2nd does not translate INFORM2 into
+	 * androidboot.mode=charger, so append it here before setup_command_line().
+	 */
+	if (inform2 == 1 &&
+	    !strstr(boot_command_line, "androidboot.mode=") &&
+	    !strstr(boot_command_line, "bootmode=2")) {
+		size_t cur = strlen(boot_command_line);
+
+		if (cur + sizeof(charger_arg) < COMMAND_LINE_SIZE) {
+			memcpy(boot_command_line + cur, charger_arg,
+			       sizeof(charger_arg));
+			pr_info("exynos: LPM boot detected, appended%s\n",
+				charger_arg);
+		}
+	}
+
+	return 1;
+}
+
 static void __init exynos_init_io(void)
 {
 	debug_ll_io_init();
@@ -100,6 +153,7 @@ static void __init exynos_init_io(void)
 
 	pr_info("Samsung CPU ID: 0x%08lx\n", exynos_cpu_id);
 
+	of_scan_flat_dt(exynos_fdt_check_sec_lpm, NULL);
 }
 
 /*
