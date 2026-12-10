@@ -18,6 +18,7 @@
 #include <linux/mfd/max8997-private.h>
 #include <linux/extcon-provider.h>
 #include <linux/irqdomain.h>
+#include <linux/pm_qos.h>
 
 #define	DEV_NAME			"max8997-muic"
 #define	DELAY_MS_DEFAULT		20000		/* unit: millisecond */
@@ -136,6 +137,7 @@ struct max8997_muic_info {
 	 */
 	int path_usb;
 	int path_uart;
+	struct pm_qos_request usb_qos;
 };
 
 static const unsigned int max8997_extcon_cable[] = {
@@ -325,6 +327,13 @@ static int max8997_muic_handle_usb(struct max8997_muic_info *info,
 		extcon_set_state_sync(info->edev, EXTCON_USB_HOST, attached);
 		break;
 	case MAX8997_USB_DEVICE:
+		/*
+		 * Keep Exynos4210 out of AFTR (C1) deep CPU power-down while
+		 * USB device/ADB is connected to prevent dwc2 FIFO/endpoint
+		 * stalls on long idle; restore full AFTR on unplug.
+		 */
+		cpu_latency_qos_update_request(&info->usb_qos,
+					       attached ? 50 : PM_QOS_DEFAULT_VALUE);
 		extcon_set_state_sync(info->edev, EXTCON_USB, attached);
 		extcon_set_state_sync(info->edev, EXTCON_CHG_USB_SDP,
 					attached);
@@ -649,6 +658,7 @@ static int max8997_muic_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, info);
 	mutex_init(&info->mutex);
+	cpu_latency_qos_add_request(&info->usb_qos, PM_QOS_DEFAULT_VALUE);
 
 	INIT_WORK(&info->irq_work, max8997_muic_irq_work);
 	ret = devm_work_autocancel(&pdev->dev, &info->irq_work,
