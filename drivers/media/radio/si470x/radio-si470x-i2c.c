@@ -21,6 +21,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/interrupt.h>
+#include <linux/regulator/consumer.h>
 
 #include "radio-si470x.h"
 
@@ -381,6 +382,13 @@ static int si470x_i2c_probe(struct i2c_client *client)
 		V4L2_CAP_RADIO | V4L2_CAP_RDS_CAPTURE;
 	video_set_drvdata(&radio->videodev, radio);
 
+	retval = devm_regulator_get_enable_optional(&client->dev, "vdd");
+	if (retval < 0 && retval != -ENODEV) {
+		dev_err(&client->dev, "Failed to enable vdd supply: %d\n",
+			retval);
+		goto err_all;
+	}
+
 	radio->gpio_reset = devm_gpiod_get_optional(&client->dev, "reset",
 						    GPIOD_OUT_LOW);
 	if (IS_ERR(radio->gpio_reset)) {
@@ -389,8 +397,11 @@ static int si470x_i2c_probe(struct i2c_client *client)
 		goto err_all;
 	}
 
-	if (radio->gpio_reset)
+	if (radio->gpio_reset) {
+		usleep_range(1000, 2000);
 		gpiod_set_value(radio->gpio_reset, 1);
+		usleep_range(1000, 2000);
+	}
 
 	/* power up : need 110ms */
 	radio->registers[POWERCFG] = POWERCFG_ENABLE;
