@@ -1160,6 +1160,7 @@ static int s6e8aa0_backlight_register(struct s6e8aa0 *ctx)
 {
 	struct backlight_properties props = {
 		.type		= BACKLIGHT_RAW,
+		.scale		= BACKLIGHT_SCALE_LINEAR,
 		.brightness	= MAX_BRIGHTNESS,
 		.max_brightness = MAX_BRIGHTNESS
 	};
