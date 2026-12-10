@@ -245,12 +245,34 @@ static int max8997_muic_set_path(struct max8997_muic_info *info,
  *	- MAX8997_CABLE_GROUP_ADC
  *	- MAX8997_CABLE_GROUP_CHG
  */
+static bool max8997_muic_is_mhl(u8 status1)
+{
+	int adc = (status1 & STATUS1_ADC_MASK) >> STATUS1_ADC_SHIFT;
+	/* On MAX8997, STATUS1 bit 5 (ADCLOW) is 0 when ID <= 1 kOhm, 1 when > 2 kOhm */
+	bool id_low = !(status1 & STATUS1_ADCLOW_MASK);
+	bool adcerr = !!(status1 & STATUS1_ADCERR_MASK);
+
+	/*
+	 * 1 kOhm MHL ID resistor detection on MAX8997 MUIC:
+	 *  - New MUIC rev: ADC=OPEN (0x1f), ADCLow=0 (low), ADCError=1
+	 *  - Old MUIC rev: ADC=GROUND (0x00) or ADC=MHL (0x01), ADCLow=0 (low)
+	 */
+	if (id_low && adcerr)
+		return true;
+	if (adc == MAX8997_MUIC_ADC_MHL)
+		return true;
+	if (adc == MAX8997_MUIC_ADC_GROUND && id_low)
+		return true;
+	return false;
+}
+
 static int max8997_muic_get_cable_type(struct max8997_muic_info *info,
 		enum max8997_muic_cable_group group, bool *attached)
 {
 	int cable_type = 0;
 	int adc;
 	int chg_type;
+	bool vbvolt = !!(info->status[1] & STATUS2_VBVOLT_MASK);
 
 	switch (group) {
 	case MAX8997_CABLE_GROUP_ADC:
@@ -266,11 +288,23 @@ static int max8997_muic_get_cable_type(struct max8997_muic_info *info,
 		 * (info->prev_cable_type) for handling cable when cable is
 		 * detached.
 		 */
-		if (adc == MAX8997_MUIC_ADC_OPEN) {
-			*attached = false;
-
-			cable_type = info->prev_cable_type;
-			info->prev_cable_type = MAX8997_MUIC_ADC_OPEN;
+		if (max8997_muic_is_mhl(info->status[0])) {
+			*attached = true;
+			cable_type = info->prev_cable_type = MAX8997_MUIC_ADC_MHL;
+		} else if (adc == MAX8997_MUIC_ADC_OPEN) {
+			/*
+			 * Once MHL is active, the external MHL switch routes
+			 * the ID pin away from MAX8997 to SiI9234, causing
+			 * ADC to read OPEN while VBUS remains present.
+			 */
+			if (info->prev_cable_type == MAX8997_MUIC_ADC_MHL && vbvolt) {
+				*attached = true;
+				cable_type = MAX8997_MUIC_ADC_MHL;
+			} else {
+				*attached = false;
+				cable_type = info->prev_cable_type;
+				info->prev_cable_type = MAX8997_MUIC_ADC_OPEN;
+			}
 		} else {
 			*attached = true;
 
@@ -406,7 +440,15 @@ static int max8997_muic_adc_handler(struct max8997_muic_info *info)
 			return ret;
 		break;
 	case MAX8997_MUIC_ADC_MHL:
-		extcon_set_state_sync(info->edev, EXTCON_DISP_MHL, attached);
+		if (attached) {
+			/* Disconnect AP USB path before switching to MHL */
+			max8997_muic_set_path(info, CONTROL1_SW_OPEN, false);
+			extcon_set_state_sync(info->edev, EXTCON_USB, false);
+			extcon_set_state_sync(info->edev, EXTCON_DISP_MHL, true);
+		} else {
+			extcon_set_state_sync(info->edev, EXTCON_DISP_MHL, false);
+			max8997_muic_set_path(info, CONTROL1_SW_OPEN, false);
+		}
 		break;
 	case MAX8997_MUIC_ADC_FACTORY_MODE_USB_OFF:
 	case MAX8997_MUIC_ADC_FACTORY_MODE_USB_ON:
@@ -472,9 +514,56 @@ static int max8997_muic_chg_handler(struct max8997_muic_info *info)
 	int chg_type;
 	bool attached;
 	int adc;
+	bool vbvolt = !!(info->status[1] & STATUS2_VBVOLT_MASK);
+	bool is_mhl = max8997_muic_is_mhl(info->status[0]) ||
+		      (info->prev_cable_type == MAX8997_MUIC_ADC_MHL);
+
+	/* Ignore transient state while hardware charger detection is running */
+	if (info->status[1] & STATUS2_CHGDETRUN_MASK)
+		return 0;
+
+	/*
+	 * If MHL was detected alongside a VBUS/CHGTYP IRQ (which may have
+	 * overwritten info->irq before irq_work ran), attach MHL first.
+	 */
+	if (max8997_muic_is_mhl(info->status[0]) &&
+	    info->prev_cable_type != MAX8997_MUIC_ADC_MHL) {
+		info->prev_cable_type = MAX8997_MUIC_ADC_MHL;
+		max8997_muic_set_path(info, CONTROL1_SW_OPEN, false);
+		extcon_set_state_sync(info->edev, EXTCON_USB, false);
+		extcon_set_state_sync(info->edev, EXTCON_DISP_MHL, true);
+	}
+
+	/*
+	 * While MHL is active, the external MHL switch disconnects the ID pin
+	 * from MAX8997, so MHL cable removal is detected when VBUS drops.
+	 */
+	if (info->prev_cable_type == MAX8997_MUIC_ADC_MHL && !vbvolt) {
+		info->prev_cable_type = MAX8997_MUIC_ADC_OPEN;
+		extcon_set_state_sync(info->edev, EXTCON_DISP_MHL, false);
+		max8997_muic_set_path(info, CONTROL1_SW_OPEN, false);
+		is_mhl = false;
+	}
 
 	chg_type = max8997_muic_get_cable_type(info,
 				MAX8997_CABLE_GROUP_CHG, &attached);
+
+	/*
+	 * If VBUS is absent or charger detached, ensure all charger extcon
+	 * states are cleared so none can stay stuck across CHGTYP transitions.
+	 */
+	if (!vbvolt || !attached) {
+		if (!vbvolt) {
+			info->prev_chg_type = MAX8997_CHARGER_TYPE_NONE;
+			attached = false;
+		}
+		max8997_muic_handle_usb(info, MAX8997_USB_DEVICE, false);
+		extcon_set_state_sync(info->edev, EXTCON_CHG_USB_CDP, false);
+		extcon_set_state_sync(info->edev, EXTCON_CHG_USB_DCP, false);
+		extcon_set_state_sync(info->edev, EXTCON_CHG_USB_SLOW, false);
+		extcon_set_state_sync(info->edev, EXTCON_CHG_USB_FAST, false);
+		return 0;
+	}
 
 	switch (chg_type) {
 	case MAX8997_CHARGER_TYPE_NONE:
@@ -483,7 +572,10 @@ static int max8997_muic_chg_handler(struct max8997_muic_info *info)
 		adc = info->status[0] & STATUS1_ADC_MASK;
 		adc >>= STATUS1_ADC_SHIFT;
 
-		if ((adc & STATUS1_ADC_MASK) == MAX8997_MUIC_ADC_OPEN) {
+		if (is_mhl) {
+			extcon_set_state_sync(info->edev, EXTCON_CHG_USB_SDP,
+					      attached);
+		} else if ((adc & STATUS1_ADC_MASK) == MAX8997_MUIC_ADC_OPEN) {
 			max8997_muic_handle_usb(info,
 					MAX8997_USB_DEVICE, attached);
 		}
@@ -537,6 +629,16 @@ static void max8997_muic_irq_work(struct work_struct *work)
 		mutex_unlock(&info->mutex);
 		return;
 	}
+
+	dev_info(info->dev,
+		 "irq=%d st1=0x%02x(adc=0x%02x low=%d err=%d) st2=0x%02x(chg=%d vb=%d)\n",
+		 irq_type, info->status[0],
+		 (info->status[0] & STATUS1_ADC_MASK) >> STATUS1_ADC_SHIFT,
+		 !!(info->status[0] & STATUS1_ADCLOW_MASK),
+		 !!(info->status[0] & STATUS1_ADCERR_MASK),
+		 info->status[1],
+		 (info->status[1] & STATUS2_CHGTYP_MASK) >> STATUS2_CHGTYP_SHIFT,
+		 !!(info->status[1] & STATUS2_VBVOLT_MASK));
 
 	switch (irq_type) {
 	case MAX8997_MUICIRQ_ADCError:
