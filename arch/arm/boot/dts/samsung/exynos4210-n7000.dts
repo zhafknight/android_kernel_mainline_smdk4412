@@ -738,6 +738,26 @@
 		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
 	};
 
+	pen_irq: pen-irq-pins {
+		samsung,pins = "gpe0-0";
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	pen_reset: pen-reset-pins {
+		samsung,pins = "gpe0-2";
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	pen_pdct: pen-pdct-pins {
+		samsung,pins = "gpe1-6";
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+	};
+
+	pen_slp: pen-slp-pins {
+		samsung,pins = "gpe1-7";
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+	};
+
 	sleep0: sleep-state {
 		gpa0-0-pin {
 			samsung,pins = "gpa0-0";
@@ -844,6 +864,24 @@
 		sub-mic-bias-gpios = <&gpe2 0 GPIO_ACTIVE_HIGH>;
 		ear-mic-bias-gpios = <&gpe2 4 GPIO_ACTIVE_HIGH>;
 		#sound-dai-cells = <1>;
+	};
+
+	wacom_i2c: digitizer@56 {
+		compatible = "wacom,w8501-q1";
+		reg = <0x56>;
+		interrupt-parent = <&gpe0>;
+		interrupts = <0 IRQ_TYPE_EDGE_RISING>;
+		vdd-supply = <&vccpda_reg>;
+		reset-gpios = <&gpe0 2 GPIO_ACTIVE_LOW>;
+		sleep-gpios = <&gpe1 7 GPIO_ACTIVE_HIGH>;
+		touchscreen-size-x = <11392>;
+		touchscreen-size-y = <7120>;
+		touchscreen-inverted-x;
+		touchscreen-swapped-x-y;
+		touchscreen-x-mm = <64>;
+		touchscreen-y-mm = <106>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pen_irq &pen_reset &pen_slp &pen_pdct>;
 	};
 };
 
