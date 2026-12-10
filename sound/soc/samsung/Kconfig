@@ -148,4 +148,13 @@ config SND_SOC_SAMSUNG_MIDAS_WM1811
 	help
 	  Say Y if you want to add support for SoC audio on the Midas boards.
 
+config SND_SOC_SAMSUNG_U1_MC1N2
+	tristate "SoC I2S Audio support for U1 / Q1 (GT-N7000) with Yamaha MC1N2"
+	depends on SND_SOC_SAMSUNG && I2C
+	select SND_SAMSUNG_I2S
+	select SND_SOC_MC1N2
+	help
+	  Say Y if you want to add support for SoC audio on Samsung U1/Q1
+	  (Galaxy S2 / Galaxy Note GT-N7000) boards with Yamaha MC1N2 (YMU823).
+
 endif #SND_SOC_SAMSUNG
