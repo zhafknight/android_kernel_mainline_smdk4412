@@ -269,12 +269,6 @@ static int exynos_ehci_probe(struct platform_device *pdev)
 		goto fail_io;
 	}
 
-	err = exynos_ehci_phy_enable(&pdev->dev);
-	if (err) {
-		dev_err(&pdev->dev, "Failed to enable USB phy\n");
-		goto fail_io;
-	}
-
 	ehci = hcd_to_ehci(hcd);
 	ehci->caps = hcd->regs;
 
@@ -286,6 +280,30 @@ static int exynos_ehci_probe(struct platform_device *pdev)
 	if (exynos_ehci->legacy_phy)
 		pdev->dev.of_node = NULL;
 
+	device_wakeup_enable(hcd->self.controller);
+
+	platform_set_drvdata(pdev, hcd);
+
+#ifdef UGLY_HACK
+	/*
+	 * Defer HSIC EHCI power-on until userspace (rild) synchronizes modem
+	 * reset with ehci_power, avoiding boot-time HSIC port 2 reset -110
+	 * timeouts while the XMM6260 baseband is uninitialized.
+	 */
+	if (exynos_ehci->phy[1]) {
+		exynos_ehci->power_on = false;
+		device_create_file(hcd->self.controller, &dev_attr_ehci_power);
+		dev_info(&pdev->dev, "HSIC present: deferring EHCI power-on\n");
+		return 0;
+	}
+#endif
+
+	err = exynos_ehci_phy_enable(&pdev->dev);
+	if (err) {
+		dev_err(&pdev->dev, "Failed to enable USB phy\n");
+		goto fail_io;
+	}
+
 	/* DMA burst Enable */
 	writel(EHCI_INSNREG00_ENABLE_DMA_BURST, EHCI_INSNREG00(hcd->regs));
 
@@ -294,9 +312,6 @@ static int exynos_ehci_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "Failed to add USB HCD\n");
 		goto fail_add_hcd;
 	}
-	device_wakeup_enable(hcd->self.controller);
-
-	platform_set_drvdata(pdev, hcd);
 
 #ifdef UGLY_HACK
 	device_create_file(hcd->self.controller, &dev_attr_ehci_power);
@@ -318,14 +333,35 @@ static void exynos_ehci_remove(struct platform_device *pdev)
 	struct usb_hcd *hcd = platform_get_drvdata(pdev);
 	struct exynos_ehci_hcd *exynos_ehci = to_exynos_ehci(hcd);
 
+#ifdef UGLY_HACK
+	device_remove_file(hcd->self.controller, &dev_attr_ehci_power);
+#endif
 	pdev->dev.of_node = exynos_ehci->of_node;
 
+#ifdef UGLY_HACK
+	if (exynos_ehci->power_on) {
+		usb_remove_hcd(hcd);
+		exynos_ehci_phy_disable(&pdev->dev);
+	}
+#else
 	usb_remove_hcd(hcd);
-
 	exynos_ehci_phy_disable(&pdev->dev);
+#endif
 	exynos_ehci_phy_exit(&pdev->dev);
 
 	usb_put_hcd(hcd);
+}
+
+static void exynos_ehci_shutdown(struct platform_device *pdev)
+{
+#ifdef UGLY_HACK
+	struct usb_hcd *hcd = platform_get_drvdata(pdev);
+	struct exynos_ehci_hcd *exynos_ehci = to_exynos_ehci(hcd);
+
+	if (!exynos_ehci->power_on)
+		return;
+#endif
+	usb_hcd_platform_shutdown(pdev);
 }
 
 static int exynos_ehci_suspend(struct device *dev)
@@ -334,13 +370,22 @@ static int exynos_ehci_suspend(struct device *dev)
 	struct exynos_ehci_hcd *exynos_ehci = to_exynos_ehci(hcd);
 
 	bool do_wakeup = device_may_wakeup(dev);
-	int rc;
+	int rc = 0;
 
+#ifdef UGLY_HACK
+	if (exynos_ehci->power_on) {
+		rc = ehci_suspend(hcd, do_wakeup);
+		if (rc)
+			return rc;
+		exynos_ehci_phy_disable(dev);
+	}
+#else
 	rc = ehci_suspend(hcd, do_wakeup);
 	if (rc)
 		return rc;
 
 	exynos_ehci_phy_disable(dev);
+#endif
 
 	clk_disable_unprepare(exynos_ehci->clk);
 
@@ -356,6 +401,11 @@ static int exynos_ehci_resume(struct device *dev)
 	ret = clk_prepare_enable(exynos_ehci->clk);
 	if (ret)
 		return ret;
+
+#ifdef UGLY_HACK
+	if (!exynos_ehci->power_on)
+		return 0;
+#endif
 
 	ret = exynos_ehci_phy_enable(dev);
 	if (ret) {
@@ -385,7 +435,7 @@ MODULE_DEVICE_TABLE(of, exynos_ehci_match);
 static struct platform_driver exynos_ehci_driver = {
 	.probe		= exynos_ehci_probe,
 	.remove		= exynos_ehci_remove,
-	.shutdown	= usb_hcd_platform_shutdown,
+	.shutdown	= exynos_ehci_shutdown,
 	.driver = {
 		.name	= "exynos-ehci",
 		.pm	= pm_ptr(&exynos_ehci_pm_ops),
