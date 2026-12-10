@@ -1137,6 +1137,8 @@
 };
 
 &serial_1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart1_data &uart1_fctl>;
 	status = "okay";
 };
 
