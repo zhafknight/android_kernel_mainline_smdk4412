@@ -276,6 +276,21 @@
 		compatible = "mmc-pwrseq-simple";
 		reset-gpios = <&gpl1 2 GPIO_ACTIVE_LOW>;
 	};
+
+	sound: sound {
+		compatible = "samsung,u1-mc1n2";
+		model = "U1-YMU823";
+		clocks = <&pmu_system_controller 0>;
+		clock-names = "mclk";
+
+		cpu {
+			sound-dai = <&i2s0 0>;
+		};
+
+		codec {
+			sound-dai = <&mc1n2 0>;
+		};
+	};
 };
 
 &adc {
@@ -814,6 +829,24 @@
 	};
 };
 
+&i2c_6 {
+	samsung,i2c-sda-delay = <100>;
+	samsung,i2c-slave-addr = <0x10>;
+	samsung,i2c-max-bus-freq = <100000>;
+	status = "okay";
+
+	mc1n2: audio-codec@3a {
+		compatible = "yamaha,mc1n2";
+		reg = <0x3a>;
+		clocks = <&pmu_system_controller 0>;
+		clock-names = "mclk";
+		main-mic-bias-gpios = <&gpe1 4 GPIO_ACTIVE_HIGH>;
+		sub-mic-bias-gpios = <&gpe2 0 GPIO_ACTIVE_HIGH>;
+		ear-mic-bias-gpios = <&gpe2 4 GPIO_ACTIVE_HIGH>;
+		#sound-dai-cells = <1>;
+	};
+};
+
 &i2c_7 {
 	samsung,i2c-sda-delay = <100>;
 	samsung,i2c-slave-addr = <0x10>;
@@ -824,6 +857,12 @@
 };
 
 &i2c_8 {
+	status = "okay";
+};
+
+&i2s0 {
+	pinctrl-0 = <&i2s0_bus>;
+	pinctrl-names = "default";
 	status = "okay";
 };
 
@@ -913,6 +952,11 @@
 
 &serial_3 {
 	status = "okay";
+};
+
+&pmu_system_controller {
+	assigned-clocks = <&pmu_system_controller 0>;
+	assigned-clock-parents = <&clock CLK_XUSBXTI>;
 };
 
 &tmu {
