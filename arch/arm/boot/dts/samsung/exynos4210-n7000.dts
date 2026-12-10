@@ -309,11 +309,41 @@
 			sound-dai = <&mc1n2 0>;
 		};
 	};
+	i2c_ps_als: i2c-ps-als {
+		compatible = "i2c-gpio";
+		sda-gpios = <&gpk2 2 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpk3 2 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <2>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		light-sensor@44 {
+			compatible = "sharp,gp2ap002a00f";
+			reg = <0x44>;
+			interrupt-parent = <&gpx0>;
+			interrupts = <2 IRQ_TYPE_EDGE_FALLING>;
+			vdd-supply = <&vled_reg>;
+			vio-supply = <&vled_reg>;
+			io-channels = <&gp2a_shunt>;
+			io-channel-names = "alsout";
+			sharp,proximity-far-hysteresis = /bits/ 8 <0x40>;
+			sharp,proximity-close-hysteresis = /bits/ 8 <0x20>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&gp2a_irq>;
+		};
+	};
 };
 
 &adc {
 	vdd-supply = <&vadc_reg>;
 	status = "okay";
+
+	gp2a_shunt: current-sense-shunt {
+		compatible = "current-sense-shunt";
+		io-channels = <&adc 2>;
+		shunt-resistor-micro-ohms = <47000000>; /* 47 ohms */
+		#io-channel-cells = <0>;
+	};
 };
 
 &cpu0 {
@@ -471,6 +501,29 @@
 
 		pinctrl-0 = <&accel_int>;
 		pinctrl-names = "default";
+	};
+
+	gyroscope@69 {
+		compatible = "st,l3g4200d-gyro";
+		reg = <0x69>;
+
+		vdd-supply = <&vccpda_reg>;
+		vddio-supply = <&vccpda_reg>;
+
+		interrupts-extended = <&gpx0 1 IRQ_TYPE_EDGE_RISING>;
+		st,drdy-int-pin = <2>;
+
+		mount-matrix = "0", "-1", "0",
+			       "-1", "0", "0",
+			       "0", "0", "-1";
+	};
+
+	pressure@77 {
+		compatible = "bosch,bmp180";
+		reg = <0x77>;
+
+		vddd-supply = <&vccpda_reg>;
+		vdda-supply = <&vccpda_reg>;
 	};
 };
 
@@ -865,6 +918,11 @@
 		samsung,pins = "gpx3-7";
 		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
 	};
+
+	gp2a_irq: gp2a-irq-pins {
+		samsung,pins = "gpx0-2";
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+	};
 };
 
 &i2c_6 {
@@ -910,6 +968,20 @@
 	pinctrl-0 = <&i2c7_bus>;
 	pinctrl-names = "default";
 	status = "okay";
+
+	magnetometer@c {
+		compatible = "asahi-kasei,ak8975";
+		reg = <0x0c>;
+
+		vdd-supply = <&vccpda_reg>;
+		vid-supply = <&vccpda_reg>;
+
+		gpios = <&gpx2 2 GPIO_ACTIVE_HIGH>;
+
+		mount-matrix = "-1", "0", "0",
+			       "0", "-1", "0",
+			       "0", "0", "1";
+	};
 };
 
 &i2c_8 {
