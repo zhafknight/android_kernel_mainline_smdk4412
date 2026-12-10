@@ -332,6 +332,24 @@
 			pinctrl-0 = <&gp2a_irq>;
 		};
 	};
+
+	i2c_fm: i2c-fm {
+		compatible = "i2c-gpio";
+		sda-gpios = <&gpb 2 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpb 3 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <2>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		radio@10 {
+			compatible = "silabs,si470x";
+			reg = <0x10>;
+			interrupt-parent = <&gpx2>;
+			interrupts = <4 IRQ_TYPE_EDGE_FALLING>;
+			reset-gpios = <&gpb 0 GPIO_ACTIVE_HIGH>;
+			vdd-supply = <&vccpda_reg>;
+		};
+	};
 };
 
 &adc {
