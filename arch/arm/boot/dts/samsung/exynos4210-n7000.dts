@@ -536,7 +536,7 @@
 };
 
 &hsotg {
-	dr_mode = "otg";
+	dr_mode = "peripheral";
 	vusb_d-supply = <&vusb_reg>;
 	vusb_a-supply = <&vusbdac_reg>;
 
