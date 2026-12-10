@@ -1153,6 +1153,7 @@
 &pmu_system_controller {
 	assigned-clocks = <&pmu_system_controller 0>;
 	assigned-clock-parents = <&clock CLK_XUSBXTI>;
+	samsung,sec-reboot-lk2nd;
 };
 
 &tmu {
