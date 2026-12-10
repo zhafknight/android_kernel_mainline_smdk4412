@@ -42,6 +42,7 @@ struct wacom_w9000_data {
 	struct gpio_desc *flash_mode_gpio;
 	struct gpio_desc *pen_inserted_gpio;
 	struct gpio_desc *reset_gpio;
+	struct gpio_desc *sleep_gpio;
 
 	unsigned int irq;
 	unsigned int pen_insert_irq;
@@ -83,17 +84,33 @@ static int wacom_w9000_query(struct wacom_w9000_data *wacom_data)
 	struct device *dev = &wacom_data->client->dev;
 	bool retried = false;
 	int error;
-	u8 data[CMD_QUERY_NUM_MAX];
+	u8 cmd = CMD_QUERY;
+	u8 data[CMD_QUERY_NUM_MAX] = { 0 };
 
 retry:
 	error = wacom_w9000_read(client, CMD_QUERY, wacom_data->variant->cmd_query_num, data);
 
 	if (error || (data[0] != 0x0f)) {
+		/* Older Wacom G5/W8501 digitizers need separate write + delay + read */
+		int ret = i2c_master_send(client, &cmd, 1);
+		if (ret == 1) {
+			msleep(50);
+			ret = i2c_master_recv(client, data, wacom_data->variant->cmd_query_num);
+			error = (ret == wacom_data->variant->cmd_query_num) ? 0 : (ret < 0 ? ret : -EIO);
+		} else {
+			error = ret < 0 ? ret : -EIO;
+		}
+	}
+
+	if (error || (data[0] != 0x0f)) {
 		if (!retried) {
 			retried = true;
+			msleep(100);
 			goto retry;
 		} else {
-			return error;
+			dev_err(dev, "query failed (err=%d, data=%*ph)\n",
+				error, wacom_data->variant->cmd_query_num, data);
+			return error ? error : -EIO;
 		}
 	}
 
@@ -104,9 +121,9 @@ retry:
 	wacom_data->max_pressure = get_unaligned_be16(&data[5]);
 	wacom_data->fw_version = get_unaligned_be16(&data[7]);
 
-	dev_dbg(dev, "max_x:%d, max_y:%d, max_pressure:%d, fw:%#X", wacom_data->prop.max_x,
-		wacom_data->prop.max_y, wacom_data->max_pressure,
-		wacom_data->fw_version);
+	dev_info(dev, "queried max_x:%u max_y:%u max_pressure:%u fw:%#x\n",
+		 wacom_data->prop.max_x, wacom_data->prop.max_y,
+		 wacom_data->max_pressure, wacom_data->fw_version);
 
 	return 0;
 }
@@ -121,9 +138,10 @@ static int wacom_w9000_power_on(struct wacom_w9000_data *wacom_data)
 		return error;
 	}
 
+	gpiod_set_value_cansleep(wacom_data->sleep_gpio, 0);
+	gpiod_set_value_cansleep(wacom_data->reset_gpio, 0);
 	msleep(200);
 
-	gpiod_set_value_cansleep(wacom_data->reset_gpio, 0);
 	enable_irq(wacom_data->irq);
 
 	return error;
@@ -132,6 +150,7 @@ static int wacom_w9000_power_on(struct wacom_w9000_data *wacom_data)
 static void wacom_w9000_power_off(struct wacom_w9000_data *wacom_data)
 {
 	disable_irq(wacom_data->irq);
+	gpiod_set_value_cansleep(wacom_data->sleep_gpio, 1);
 	gpiod_set_value_cansleep(wacom_data->reset_gpio, 1);
 	regulator_disable(wacom_data->regulator);
 }
@@ -166,12 +185,12 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 		x = get_unaligned_be16(&data[1]);
 		y = get_unaligned_be16(&data[3]);
 		pressure = get_unaligned_be16(&data[5]);
-		distance = data[7];
+		distance = (wacom_data->variant->msg_coord_num >= 8) ? data[7] : 0;
 
-		if (x > wacom_data->prop.max_x || y > wacom_data->prop.max_y) {
-			dev_warn(dev, "Coordinates out of range x=%d, y=%d", x, y);
-			return;
-		}
+		if (x > wacom_data->prop.max_x)
+			x = wacom_data->prop.max_x;
+		if (y > wacom_data->prop.max_y)
+			y = wacom_data->prop.max_y;
 
 		touchscreen_report_pos(wacom_data->input_dev, &wacom_data->prop, x, y, false);
 		input_report_abs(wacom_data->input_dev, ABS_PRESSURE, pressure);
@@ -331,16 +350,22 @@ static int wacom_w9000_probe(struct i2c_client *client)
 		return dev_err_probe(dev, PTR_ERR(wacom_data->reset_gpio),
 				     "Failed to get reset gpio\n");
 
+	wacom_data->sleep_gpio = devm_gpiod_get_optional(dev, "sleep", GPIOD_OUT_LOW);
+	if (IS_ERR(wacom_data->sleep_gpio))
+		return dev_err_probe(dev, PTR_ERR(wacom_data->sleep_gpio),
+				     "Failed to get sleep gpio\n");
+
 	error = regulator_enable(wacom_data->regulator);
 	if (error)
 		return dev_err_probe(dev, error, "Failed to enable regulators\n");
 
-	msleep(200);
-
+	gpiod_set_value_cansleep(wacom_data->sleep_gpio, 0);
 	gpiod_set_value_cansleep(wacom_data->reset_gpio, 0);
+	msleep(200);
 
 	error = wacom_w9000_query(wacom_data);
 
+	gpiod_set_value_cansleep(wacom_data->sleep_gpio, 1);
 	gpiod_set_value_cansleep(wacom_data->reset_gpio, 1);
 	regulator_disable(wacom_data->regulator);
 
@@ -354,6 +379,8 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	input_dev->id.version = wacom_data->fw_version;
 	input_dev->open = wacom_w9000_open;
 	input_dev->close = wacom_w9000_close;
+
+	__set_bit(INPUT_PROP_DIRECT, input_dev->propbit);
 
 	input_set_capability(input_dev, EV_KEY, BTN_TOUCH);
 	input_set_capability(input_dev, EV_KEY, BTN_TOOL_PEN);
@@ -371,11 +398,11 @@ static int wacom_w9000_probe(struct i2c_client *client)
 		 wacom_data->prop.max_x, wacom_data->prop.max_y);
 
 	error = device_property_read_u32(dev, "touchscreen-x-mm", &val);
-	if (!error)
-		input_abs_set_res(input_dev, ABS_X, wacom_data->prop.max_x / val);
+	if (!error && val)
+		input_abs_set_res(input_dev, ABS_X, input_abs_get_max(input_dev, ABS_X) / val);
 	error = device_property_read_u32(dev, "touchscreen-y-mm", &val);
-	if (!error)
-		input_abs_set_res(input_dev, ABS_Y, wacom_data->prop.max_y / val);
+	if (!error && val)
+		input_abs_set_res(input_dev, ABS_Y, input_abs_get_max(input_dev, ABS_Y) / val);
 
 	error = devm_request_threaded_irq(dev, wacom_data->irq, NULL, wacom_w9000_interrupt,
 					IRQF_ONESHOT | IRQF_NO_AUTOEN, client->name, wacom_data);
@@ -466,10 +493,17 @@ static const struct wacom_w9000_variant w9002_kona = {
 	.name = "Wacom W9002 KONA Digitizer",
 };
 
+static const struct wacom_w9000_variant w8501_q1 = {
+	.cmd_query_num  = 9,
+	.msg_coord_num  = 7,
+	.name = "Wacom W8501 Q1 Digitizer",
+};
+
 static const struct of_device_id wacom_w9000_of_match[] = {
 	{ .compatible = "wacom,w9007a-lt03", .data = &w9007a_lt03, },
 	{ .compatible = "wacom,w9007a-v1", .data = &w9007a_v1, },
 	{ .compatible = "wacom,w9002-kona", .data = &w9002_kona, },
+	{ .compatible = "wacom,w8501-q1", .data = &w8501_q1, },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, wacom_w9000_of_match);
@@ -478,6 +512,7 @@ static const struct i2c_device_id wacom_w9000_id[] = {
 	{ .name = "w9007a-lt03", .driver_data = (kernel_ulong_t)&w9007a_lt03 },
 	{ .name = "w9007a-v1", .driver_data = (kernel_ulong_t)&w9007a_v1 },
 	{ .name = "w9002-kona", .driver_data = (kernel_ulong_t)&w9002_kona },
+	{ .name = "w8501-q1", .driver_data = (kernel_ulong_t)&w8501_q1 },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, wacom_w9000_id);
