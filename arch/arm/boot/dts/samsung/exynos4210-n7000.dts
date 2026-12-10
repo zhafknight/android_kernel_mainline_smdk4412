@@ -104,6 +104,13 @@
 		};
 	};
 
+	bat: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <2500000>;
+		voltage-min-design-microvolt = <3400000>;
+		voltage-max-design-microvolt = <4200000>;
+	};
+
 	i2c-fuel-gauge {
 		compatible = "i2c-gpio";
 		#address-cells = <1>;
@@ -122,8 +129,26 @@
 			pinctrl-names = "default";
 
 			reg = <0x36>;
+			monitored-battery = <&bat>;
+			io-channels = <&adc 7>;
+			io-channel-names = "temp";
 			maxim,over-heat-temp = <700>;
 			maxim,over-volt = <4500>;
+		};
+	};
+
+	i2c-charger {
+		compatible = "i2c-gpio";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		sda-gpios = <&gpy0 4 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpy0 5 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <5>;
+
+		charger@34 {
+			compatible = "summit,smb328a";
+			reg = <0x34>;
 		};
 	};
 
@@ -198,6 +223,11 @@
 		compatible = "mmc-pwrseq-simple";
 		reset-gpios = <&gpl1 2 GPIO_ACTIVE_LOW>;
 	};
+};
+
+&adc {
+	vdd-supply = <&vadc_reg>;
+	status = "okay";
 };
 
 &cpu0 {
