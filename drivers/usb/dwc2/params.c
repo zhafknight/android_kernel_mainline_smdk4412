@@ -104,6 +104,12 @@ static void dwc2_set_s3c6400_params(struct dwc2_hsotg *hsotg)
 	p->power_down = DWC2_POWER_DOWN_PARAM_NONE;
 	p->no_clock_gating = true;
 	p->phy_utmi_width = 8;
+	p->lpm = false;
+	p->lpm_clock_gating = false;
+	p->besl = false;
+	p->hird_threshold_en = false;
+	p->otg_caps.hnp_support = false;
+	p->otg_caps.srp_support = false;
 }
 
 static void dwc2_set_socfpga_agilex_params(struct dwc2_hsotg *hsotg)
