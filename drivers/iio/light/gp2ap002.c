@@ -258,10 +258,20 @@ static int gp2ap002_read_raw(struct iio_dev *indio_dev,
 		case IIO_LIGHT:
 			ret = gp2ap002_get_lux(gp2ap002);
 			if (ret < 0)
-				return ret;
+				goto out;
 			*val = ret;
 			ret = IIO_VAL_INT;
 			goto out;
+		case IIO_PROXIMITY: {
+			unsigned int prox_val = 0;
+
+			ret = regmap_read(gp2ap002->map, GP2AP002_PROX, &prox_val);
+			if (ret < 0)
+				goto out;
+			*val = (prox_val & GP2AP002_PROX_VO_DETECT) ? 1 : 0;
+			ret = IIO_VAL_INT;
+			goto out;
+		}
 		default:
 			ret = -EINVAL;
 			goto out;
@@ -373,9 +383,28 @@ static const struct iio_event_spec gp2ap002_events[] = {
 	},
 };
 
+static ssize_t gp2ap002_read_nearlevel(struct iio_dev *indio_dev,
+				       uintptr_t private,
+				       const struct iio_chan_spec *chan,
+				       char *buf)
+{
+	return sysfs_emit(buf, "0.5\n");
+}
+
+static const struct iio_chan_spec_ext_info gp2ap002_prox_ext_info[] = {
+	{
+		.name = "nearlevel",
+		.shared = IIO_SEPARATE,
+		.read = gp2ap002_read_nearlevel,
+	},
+	{ }
+};
+
 static const struct iio_chan_spec gp2ap002_channels[] = {
 	{
 		.type = IIO_PROXIMITY,
+		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),
+		.ext_info = gp2ap002_prox_ext_info,
 		.event_spec = gp2ap002_events,
 		.num_event_specs = ARRAY_SIZE(gp2ap002_events),
 	},
