@@ -1136,6 +1136,9 @@ static int s6e8aa0_set_brightness(struct backlight_device *bd)
 	if (ctx->error)
 		return ctx->error;
 
+	if (!ctx->variant)
+		return 0;
+
 	gamma = ctx->variant->gamma_tables[brightness];
 
 	if (ctx->version >= 142)
