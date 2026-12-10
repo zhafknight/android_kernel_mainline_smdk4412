@@ -18,6 +18,7 @@
 #include <linux/interrupt.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
+#include <linux/iio/consumer.h>
 #include <linux/mod_devicetable.h>
 #include <linux/power_supply.h>
 #include <linux/power/max17042_battery.h>
@@ -56,12 +57,15 @@ struct max17042_chip {
 	struct device *dev;
 	struct regmap *regmap;
 	struct power_supply *battery;
+	struct iio_channel *temp_adc;
 	enum max170xx_chip_type chip_type;
 	struct max17042_platform_data *pdata;
 	struct work_struct work;
 	int    init_complete;
 	int    irq;
 	int    task_period;
+	int    design_cap_uah;
+	int    last_temp_c;
 };
 
 static enum power_supply_property max17042_battery_props[] = {
@@ -95,11 +99,101 @@ static enum power_supply_property max17042_battery_props[] = {
 	POWER_SUPPLY_PROP_CURRENT_AVG,
 };
 
+/* Samsung GT-N7000 (Q1) battery NTC thermistor ADC table (Exynos4210 TSADC ch7, temper_table_ADC7) */
+struct max17042_temp_entry {
+	int adc;
+	int temp; /* decidegrees C */
+};
+
+static const struct max17042_temp_entry max17042_n7000_temp_table[] = {
+	{  193,  800 }, {  230,  750 }, {  266,  700 }, {  326,  650 },
+	{  397,  600 }, {  462,  550 }, {  535,  500 }, {  603,  450 },
+	{  679,  400 }, {  728,  370 }, {  762,  350 }, {  806,  330 },
+	{  850,  310 }, {  872,  300 }, {  919,  280 }, {  966,  260 },
+	{  989,  250 }, { 1036,  230 }, { 1083,  210 }, { 1107,  200 },
+	{ 1159,  180 }, { 1238,  150 }, { 1316,  120 }, { 1370,  100 },
+	{ 1427,   50 }, { 1557,    0 }, { 1633,  -50 }, { 1689, -100 },
+	{ 1763, -150 }, { 1838, -200 },
+};
+
+static int max17042_adc_to_temp(int adc)
+{
+	const struct max17042_temp_entry *t = max17042_n7000_temp_table;
+	size_t n = ARRAY_SIZE(max17042_n7000_temp_table);
+	size_t i;
+
+	if (adc <= t[0].adc)
+		return t[0].temp;
+	if (adc >= t[n - 1].adc)
+		return t[n - 1].temp;
+
+	for (i = 1; i < n; i++) {
+		if (adc <= t[i].adc) {
+			int d_adc = t[i].adc - t[i - 1].adc;
+			int d_temp = t[i].temp - t[i - 1].temp;
+
+			if (d_adc <= 0)
+				return t[i].temp;
+			return t[i - 1].temp +
+			       ((adc - t[i - 1].adc) * d_temp) / d_adc;
+		}
+	}
+
+	return t[n - 1].temp;
+}
+
+static int max17042_read_vfsoc_x100(struct max17042_chip *chip, int *soc_x100)
+{
+	u32 data;
+	int ret, raw_x100;
+
+	ret = regmap_read(chip->regmap, MAX17042_VFSOC, &data);
+	if (ret < 0)
+		return ret;
+
+	raw_x100 = ((data >> 8) * 100) + (((data & 0xff) * 100) / 256);
+	if (chip->design_cap_uah > 0) {
+		/* Samsung GT-N7000 3.4V cut-off curve: raw 1.6%..97.6% -> 0..100% */
+		if (raw_x100 <= 100)
+			*soc_x100 = 0;
+		else
+			*soc_x100 = clamp(((raw_x100 - 60) * 10000) / 9700,
+					  0, 10000);
+	} else {
+		*soc_x100 = clamp(raw_x100, 0, 10000);
+	}
+
+	return 0;
+}
+
 static int max17042_get_temperature(struct max17042_chip *chip, int *temp)
 {
 	int ret;
 	u32 data;
 	struct regmap *map = chip->regmap;
+
+	if (chip->temp_adc) {
+		int raw, sum = 0, i;
+
+		for (i = 0; i < 3; i++) {
+			ret = iio_read_channel_raw(chip->temp_adc, &raw);
+			if (ret < 0)
+				break;
+			sum += raw;
+		}
+		if (ret >= 0) {
+			int temp_c;
+
+			*temp = max17042_adc_to_temp(sum / 3);
+			temp_c = clamp(*temp / 10, -40, 85);
+			if (temp_c != chip->last_temp_c) {
+				regmap_write(map, MAX17042_TEMP,
+					     ((u16)(u8)temp_c) << 8);
+				chip->last_temp_c = temp_c;
+			}
+			return 0;
+		}
+	}
 
 	ret = regmap_read(map, MAX17042_TEMP, &data);
 	if (ret < 0)
@@ -125,6 +219,17 @@ static int max17042_get_status(struct max17042_chip *chip, int *status)
 	}
 	if (ret == 0) {
 		*status = POWER_SUPPLY_STATUS_DISCHARGING;
+		return 0;
+	}
+
+	if (!chip->pdata->enable_current_sense && chip->design_cap_uah > 0) {
+		int soc_x100;
+
+		ret = max17042_read_vfsoc_x100(chip, &soc_x100);
+		if (ret < 0)
+			return ret;
+		*status = (soc_x100 >= 10000) ? POWER_SUPPLY_STATUS_FULL
+					      : POWER_SUPPLY_STATUS_CHARGING;
 		return 0;
 	}
 
@@ -318,16 +423,26 @@ static int max17042_get_property(struct power_supply *psy,
 		val->intval = data * 625 / 8;
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
-		if (chip->pdata->enable_current_sense)
+		if (chip->pdata->enable_current_sense) {
 			ret = regmap_read(map, MAX17042_RepSOC, &data);
-		else
-			ret = regmap_read(map, MAX17042_VFSOC, &data);
-		if (ret < 0)
-			return ret;
+			if (ret < 0)
+				return ret;
+			val->intval = data >> 8;
+		} else {
+			int soc_x100;
 
-		val->intval = data >> 8;
+			ret = max17042_read_vfsoc_x100(chip, &soc_x100);
+			if (ret < 0)
+				return ret;
+			val->intval = soc_x100 / 100;
+		}
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
+		if (!chip->pdata->enable_current_sense &&
+		    chip->design_cap_uah > 0) {
+			val->intval = chip->design_cap_uah;
+			break;
+		}
 		ret = regmap_read(map, MAX17042_DesignCap, &data);
 		if (ret < 0)
 			return ret;
@@ -339,6 +454,11 @@ static int max17042_get_property(struct power_supply *psy,
 		val->intval = data64;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL:
+		if (!chip->pdata->enable_current_sense &&
+		    chip->design_cap_uah > 0) {
+			val->intval = chip->design_cap_uah;
+			break;
+		}
 		ret = regmap_read(map, MAX17042_FullCAP, &data);
 		if (ret < 0)
 			return ret;
@@ -350,6 +470,17 @@ static int max17042_get_property(struct power_supply *psy,
 		val->intval = data64;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_NOW:
+		if (!chip->pdata->enable_current_sense &&
+		    chip->design_cap_uah > 0) {
+			int soc_x100;
+
+			ret = max17042_read_vfsoc_x100(chip, &soc_x100);
+			if (ret < 0)
+				return ret;
+			val->intval = div_u64((u64)soc_x100 *
+					      chip->design_cap_uah, 10000);
+			break;
+		}
 		ret = regmap_read(map, MAX17042_RepCap, &data);
 		if (ret < 0)
 			return ret;
@@ -361,6 +492,17 @@ static int max17042_get_property(struct power_supply *psy,
 		val->intval = data64;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
+		if (!chip->pdata->enable_current_sense &&
+		    chip->design_cap_uah > 0) {
+			int soc_x100;
+
+			ret = max17042_read_vfsoc_x100(chip, &soc_x100);
+			if (ret < 0)
+				return ret;
+			val->intval = div_u64((u64)soc_x100 *
+					      chip->design_cap_uah, 10000);
+			break;
+		}
 		ret = regmap_read(map, MAX17042_QH, &data);
 		if (ret < 0)
 			return ret;
@@ -1103,6 +1245,7 @@ static const struct power_supply_desc max17042_no_current_sense_psy_desc = {
 	.get_property	= max17042_get_property,
 	.set_property	= max17042_set_property,
 	.property_is_writeable	= max17042_property_is_writeable,
+	.external_power_changed	= power_supply_changed,
 	.properties	= max17042_battery_props,
 	.num_properties	= ARRAY_SIZE(max17042_battery_props) - 2,
 };
@@ -1178,11 +1321,32 @@ static int max17042_probe(struct i2c_client *client, struct device *dev, int irq
 	dev_dbg(dev, "task period: %#.4x (%d)\n", chip->task_period,
 		chip->task_period);
 
+	chip->last_temp_c = INT_MIN;
+	chip->temp_adc = devm_iio_channel_get(dev, "temp");
+	if (IS_ERR(chip->temp_adc)) {
+		ret = PTR_ERR(chip->temp_adc);
+		if (ret == -EPROBE_DEFER)
+			return ret;
+		chip->temp_adc = NULL;
+	}
+
 	chip->battery = devm_power_supply_register(dev, max17042_desc,
 						   &psy_cfg);
 	if (IS_ERR(chip->battery))
 		return dev_err_probe(dev, PTR_ERR(chip->battery),
 				     "failed: power supply register\n");
+
+	{
+		struct power_supply_battery_info *bat_info;
+
+		if (power_supply_get_battery_info(chip->battery,
+						  &bat_info) == 0) {
+			if (bat_info->charge_full_design_uah > 0)
+				chip->design_cap_uah =
+					bat_info->charge_full_design_uah;
+			power_supply_put_battery_info(chip->battery, bat_info);
+		}
+	}
 
 	if (irq) {
 		unsigned int flags = IRQF_ONESHOT | IRQF_SHARED | IRQF_PROBE_SHARED;
