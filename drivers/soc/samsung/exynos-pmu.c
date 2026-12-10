@@ -18,6 +18,7 @@
 #include <linux/delay.h>
 #include <linux/reboot.h>
 #include <linux/regmap.h>
+#include <linux/string.h>
 
 #include <linux/soc/samsung/exynos-regs-pmu.h>
 #include <linux/soc/samsung/exynos-pmu.h>
@@ -473,6 +474,95 @@ static int setup_cpuhp_and_cpuidle(struct device *dev)
 	return 0;
 }
 
+#define EXYNOS_SEC_INFORM2_NO_LPM	0x12345678
+#define EXYNOS_SEC_REBOOT_PREFIX	0x12345670
+#define EXYNOS_SEC_REBOOT_NONE		0x0
+#define EXYNOS_SEC_REBOOT_DOWNLOAD	0x1
+#define EXYNOS_SEC_REBOOT_UPLOAD	0x2
+#define EXYNOS_SEC_REBOOT_CHARGING	0x3
+#define EXYNOS_SEC_REBOOT_RECOVERY	0x4
+#define EXYNOS_SEC_REBOOT_FOTA		0x5
+#define EXYNOS_SEC_REBOOT_FOTA_BL	0x6
+#define EXYNOS_SEC_REBOOT_LK2ND_FB	0xa
+#define EXYNOS_SEC_REBOOT_LK2ND_REC	0xb
+
+static int exynos_sec_restart_handler(struct sys_off_data *data)
+{
+	const char *cmd = data->cmd;
+	bool lk2nd = (bool)(uintptr_t)data->cb_data;
+	u32 inform3 = EXYNOS_SEC_REBOOT_PREFIX | EXYNOS_SEC_REBOOT_NONE;
+
+	/* Tell Samsung SBL this is a warm reboot (do not enter LPM / power off) */
+	pmu_raw_writel(EXYNOS_SEC_INFORM2_NO_LPM, S5P_INFORM2);
+
+	if (cmd && cmd[0]) {
+		if (!strncmp(cmd, "recovery", 8))
+			inform3 = EXYNOS_SEC_REBOOT_PREFIX |
+				  (lk2nd ? EXYNOS_SEC_REBOOT_LK2ND_REC :
+					   EXYNOS_SEC_REBOOT_RECOVERY);
+		else if (!strncmp(cmd, "bootloader", 10) ||
+			 !strncmp(cmd, "fastboot", 8))
+			inform3 = EXYNOS_SEC_REBOOT_PREFIX |
+				  (lk2nd ? EXYNOS_SEC_REBOOT_LK2ND_FB :
+					   EXYNOS_SEC_REBOOT_DOWNLOAD);
+		else if (!strncmp(cmd, "download", 8))
+			inform3 = EXYNOS_SEC_REBOOT_PREFIX |
+				  EXYNOS_SEC_REBOOT_DOWNLOAD;
+		else if (!strncmp(cmd, "upload", 6))
+			inform3 = EXYNOS_SEC_REBOOT_PREFIX |
+				  EXYNOS_SEC_REBOOT_UPLOAD;
+		else if (!strncmp(cmd, "charging", 8))
+			inform3 = EXYNOS_SEC_REBOOT_PREFIX |
+				  EXYNOS_SEC_REBOOT_CHARGING;
+		else if (!strncmp(cmd, "fota_bl", 7))
+			inform3 = EXYNOS_SEC_REBOOT_PREFIX |
+				  EXYNOS_SEC_REBOOT_FOTA_BL;
+		else if (!strncmp(cmd, "fota", 4))
+			inform3 = EXYNOS_SEC_REBOOT_PREFIX |
+				  EXYNOS_SEC_REBOOT_FOTA;
+		else if (!strncmp(cmd, "emergency", 9))
+			inform3 = 0;
+	}
+
+	pmu_raw_writel(inform3, S5P_INFORM3);
+	mb();
+
+	pr_emerg("exynos-pmu: sec_reboot cmd='%s' INFORM2=0x%08x INFORM3=0x%08x\n",
+		 cmd ? cmd : "", EXYNOS_SEC_INFORM2_NO_LPM, inform3);
+
+	pmu_raw_writel(0x1, EXYNOS_SWRESET);
+	mb();
+	mdelay(1000);
+
+	pr_emerg("exynos-pmu: SWRESET did not reset\n");
+	return NOTIFY_DONE;
+}
+
+static int exynos_sec_poweroff_handler(struct sys_off_data *data)
+{
+	u32 val;
+
+	/* Clear INFORM2/3 so SBL treats this as power-off / LPM charging */
+	pmu_raw_writel(0x0, S5P_INFORM2);
+	pmu_raw_writel(0x0, S5P_INFORM3);
+	mb();
+
+	/* Pull PS_HOLD low (clear bit 8) */
+	val = pmu_raw_readl(S5P_PS_HOLD_CONTROL);
+	pmu_raw_writel(val & ~BIT(8), S5P_PS_HOLD_CONTROL);
+	mb();
+	mdelay(1000);
+
+	/* If charger holds PMIC alive, reset into SBL LPM charging */
+	pr_emerg("exynos-pmu: PS_HOLD low did not power off, resetting to LPM\n");
+	pmu_raw_writel(0x0, S5P_INFORM2);
+	pmu_raw_writel(0x1, EXYNOS_SWRESET);
+	mb();
+	mdelay(1000);
+
+	return NOTIFY_DONE;
+}
+
 static int exynos_pmu_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -549,6 +639,29 @@ static int exynos_pmu_probe(struct platform_device *pdev)
 
 	if (devm_of_platform_populate(dev))
 		dev_err(dev, "Error populating children, reboot and poweroff might not work properly\n");
+
+	if (of_property_read_bool(dev->of_node, "samsung,sec-reboot-lk2nd") ||
+	    of_property_read_bool(dev->of_node, "samsung,sec-reboot")) {
+		bool lk2nd = of_property_read_bool(dev->of_node,
+						   "samsung,sec-reboot-lk2nd");
+
+		ret = devm_register_sys_off_handler(dev, SYS_OFF_MODE_RESTART,
+						    SYS_OFF_PRIO_FIRMWARE,
+						    exynos_sec_restart_handler,
+						    (void *)(uintptr_t)lk2nd);
+		if (ret)
+			dev_err(dev, "failed to register sec restart handler: %d\n", ret);
+
+		ret = devm_register_sys_off_handler(dev, SYS_OFF_MODE_POWER_OFF,
+						    SYS_OFF_PRIO_HIGH,
+						    exynos_sec_poweroff_handler,
+						    NULL);
+		if (ret)
+			dev_err(dev, "failed to register sec poweroff handler: %d\n", ret);
+
+		dev_info(dev, "registered Samsung SBL%s reboot/poweroff handlers\n",
+			 lk2nd ? "+lk2nd" : "");
+	}
 
 	dev_dbg(dev, "Exynos PMU Driver probe done\n");
 	return 0;
