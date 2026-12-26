@@ -17,7 +17,11 @@ maintainers:
 
 properties:
   compatible:
-    const: infineon,xmm6260
+    oneOf:
+      - const: infineon,xmm6260
+      - items:
+          - const: infineon,xmm6262
+          - const: infineon,xmm6260
 
   interrupts:
     maxItems: 1

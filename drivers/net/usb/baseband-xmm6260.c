@@ -62,6 +62,7 @@ struct baseband_xmm_data {
 
 	enum ipc_ap_wake_state ap_state;
 
+	unsigned int reset_delay_ms;
 	unsigned int boot_retries;
 	bool vbat_enabled;
 	bool powered; /* tracks usb bus state */
@@ -116,7 +117,10 @@ static void baseband_xmm_reset(struct baseband_xmm_data *priv)
 	msleep(500);
 
 	gpiod_set_value_cansleep(priv->reset_gpio, 0);
-	udelay(160);
+	if (priv->reset_delay_ms)
+		msleep(priv->reset_delay_ms);
+	else
+		udelay(160);
 	gpiod_set_value_cansleep(priv->reset_req_gpio, 0);
 	udelay(160);
 
@@ -355,6 +359,7 @@ static int baseband_xmm_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	priv->dev = dev;
+	priv->reset_delay_ms = (uintptr_t)device_get_match_data(dev);
 	platform_set_drvdata(pdev, priv);
 
 	priv->vbat_supply = devm_regulator_get(dev, "vbat");
@@ -485,7 +490,8 @@ static void baseband_xmm_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id baseband_xmm_match[] = {
-	{ .compatible = "infineon,xmm6260" },
+	{ .compatible = "infineon,xmm6260", .data = (void *)0 },
+	{ .compatible = "infineon,xmm6262", .data = (void *)50 },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, baseband_xmm_match);
