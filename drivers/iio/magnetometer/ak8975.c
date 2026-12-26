@@ -713,8 +713,12 @@ static int wait_conversion_complete_interrupt(struct ak8975_data *data)
 static int ak8975_start_read_axis(struct ak8975_data *data,
 				  const struct i2c_client *client)
 {
+	int ret;
+
+	clear_bit(0, &data->flags);
+
 	/* Set up the device for taking a sample. */
-	int ret = ak8975_set_mode(data, MODE_ONCE);
+	ret = ak8975_set_mode(data, MODE_ONCE);
 
 	if (ret < 0) {
 		dev_err(&client->dev, "Error in setting operating mode\n");
