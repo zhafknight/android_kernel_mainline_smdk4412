@@ -15,6 +15,7 @@
 #include <linux/mfd/syscon.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/power_supply.h>
 #include <linux/delay.h>
 #include <linux/reboot.h>
 #include <linux/regmap.h>
@@ -538,23 +539,37 @@ static int exynos_sec_restart_handler(struct sys_off_data *data)
 	return NOTIFY_DONE;
 }
 
+static bool exynos_sec_cable_attached;
+
+static int exynos_sec_poweroff_prepare(struct sys_off_data *data)
+{
+	exynos_sec_cable_attached = power_supply_is_system_supplied() > 0;
+	return NOTIFY_DONE;
+}
+
 static int exynos_sec_poweroff_handler(struct sys_off_data *data)
 {
 	u32 val;
+
+	pr_emerg("exynos-pmu: power off, cable=%d\n", exynos_sec_cable_attached);
 
 	/* Clear INFORM2/3 so SBL treats this as power-off / LPM charging */
 	pmu_raw_writel(0x0, S5P_INFORM2);
 	pmu_raw_writel(0x0, S5P_INFORM3);
 	mb();
 
-	/* Pull PS_HOLD low (clear bit 8) */
-	val = pmu_raw_readl(S5P_PS_HOLD_CONTROL);
-	pmu_raw_writel(val & ~BIT(8), S5P_PS_HOLD_CONTROL);
-	mb();
-	mdelay(1000);
+	/*
+	 * With the cable in, the PMIC sees no new plug event after PS_HOLD
+	 * drops and stays off, so reset into SBL LPM charging instead.
+	 */
+	if (!exynos_sec_cable_attached) {
+		val = pmu_raw_readl(S5P_PS_HOLD_CONTROL);
+		pmu_raw_writel(val & ~BIT(8), S5P_PS_HOLD_CONTROL);
+		mb();
+		mdelay(1000);
+		pr_emerg("exynos-pmu: PS_HOLD low did not power off, resetting to LPM\n");
+	}
 
-	/* If charger holds PMIC alive, reset into SBL LPM charging */
-	pr_emerg("exynos-pmu: PS_HOLD low did not power off, resetting to LPM\n");
 	pmu_raw_writel(0x0, S5P_INFORM2);
 	pmu_raw_writel(0x1, EXYNOS_SWRESET);
 	mb();
@@ -651,6 +666,13 @@ static int exynos_pmu_probe(struct platform_device *pdev)
 						    (void *)(uintptr_t)lk2nd);
 		if (ret)
 			dev_err(dev, "failed to register sec restart handler: %d\n", ret);
+
+		ret = devm_register_sys_off_handler(dev, SYS_OFF_MODE_POWER_OFF_PREPARE,
+						    SYS_OFF_PRIO_DEFAULT,
+						    exynos_sec_poweroff_prepare,
+						    NULL);
+		if (ret)
+			dev_err(dev, "failed to register sec poweroff prepare handler: %d\n", ret);
 
 		ret = devm_register_sys_off_handler(dev, SYS_OFF_MODE_POWER_OFF,
 						    SYS_OFF_PRIO_HIGH,
