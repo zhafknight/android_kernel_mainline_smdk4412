@@ -505,6 +505,8 @@
 };
 
 &fimd {
+	samsung,bus-devfreq = <&bus_dmc>, <&bus_leftbus>;
+	samsung,bus-qos-regs = <0x11600400 0x11200400>;
 	pinctrl-0 = <&lcd_clk &lcd_data24>;
 	pinctrl-names = "default";
 	#address-cells = <1>;
