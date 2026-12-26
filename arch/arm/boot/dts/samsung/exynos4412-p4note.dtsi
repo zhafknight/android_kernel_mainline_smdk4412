@@ -1640,6 +1640,20 @@
 	};
 };
 
+&serial_1 {
+	pinctrl-0 = <&uart1_data &uart1_fctl>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	gnss {
+		compatible = "brcm,bcm47511";
+		current-speed = <115200>;
+		clocks = <&max77686 MAX77686_CLK_PMIC>;
+		enable-gpios = <&gpl2 2 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpl2 1 GPIO_ACTIVE_LOW>;
+	};
+};
+
 &serial_2 {
 	pinctrl-0 = <&uart_sel>;
 	pinctrl-names = "default";
