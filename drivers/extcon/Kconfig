@@ -183,6 +183,13 @@ config EXTCON_RT8973A
 	  and switch that is optimized to protect low voltage system
 	  from abnormal high input voltage (up to 28V).
 
+config EXTCON_SAMSUNG_30PIN
+	tristate "Samsung 30-pin connector EXTCON support"
+	depends on IIO && INPUT && (GPIOLIB || COMPILE_TEST)
+	help
+	  Say Y here to enable detection of docks, HDTV adapters and USB host
+	  adapters on the 30-pin connector of Samsung tablets.
+
 config EXTCON_SM5502
 	tristate "Silicon Mitus SM5502/SM5504/SM5703 EXTCON support"
 	depends on I2C
