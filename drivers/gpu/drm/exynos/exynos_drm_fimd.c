@@ -202,6 +202,7 @@ struct fimd_context {
 	struct dev_pm_qos_request	bus_req[2];
 	struct devfreq			*dmc_df;
 	struct delayed_work		bus_boost_work;
+	spinlock_t			irq_lock;
 	struct mutex			bus_lock;
 	bool				bus_boost;
 	struct notifier_block		dmc_nb;
@@ -276,14 +277,21 @@ static inline void fimd_set_bits(struct fimd_context *ctx, u32 reg, u32 mask,
 	writel(val, ctx->regs + reg);
 }
 
+#define FIMD_FIFOSEL_ALL	(VIDINTCON0_FIFIOSEL_WINDOW0 | VIDINTCON0_FIFIOSEL_WINDOW1 | \
+				 VIDINTCON0_FIFIOSEL_WINDOW2 | VIDINTCON0_FIFIOSEL_WINDOW3 | \
+				 VIDINTCON0_FIFIOSEL_WINDOW4)
+#define FIMD_INT_FIFO_EN	(1 << 1)
+
 static int fimd_enable_vblank(struct exynos_drm_crtc *crtc)
 {
 	struct fimd_context *ctx = crtc->ctx;
+	unsigned long flags;
 	u32 val;
 
 	if (ctx->suspended)
 		return -EPERM;
 
+	spin_lock_irqsave(&ctx->irq_lock, flags);
 	if (!test_and_set_bit(0, &ctx->irq_flags)) {
 		val = readl(ctx->regs + VIDINTCON0);
 
@@ -304,6 +312,7 @@ static int fimd_enable_vblank(struct exynos_drm_crtc *crtc)
 
 		writel(val, ctx->regs + VIDINTCON0);
 	}
+	spin_unlock_irqrestore(&ctx->irq_lock, flags);
 
 	return 0;
 }
@@ -311,15 +320,18 @@ static int fimd_enable_vblank(struct exynos_drm_crtc *crtc)
 static void fimd_disable_vblank(struct exynos_drm_crtc *crtc)
 {
 	struct fimd_context *ctx = crtc->ctx;
+	unsigned long flags;
 	u32 val;
 
 	if (ctx->suspended)
 		return;
 
+	spin_lock_irqsave(&ctx->irq_lock, flags);
 	if (test_and_clear_bit(0, &ctx->irq_flags)) {
 		val = readl(ctx->regs + VIDINTCON0);
 
-		val &= ~VIDINTCON0_INT_ENABLE;
+		if (!(val & FIMD_INT_FIFO_EN))
+			val &= ~VIDINTCON0_INT_ENABLE;
 
 		if (ctx->i80_if) {
 			val &= ~VIDINTCON0_INT_I80IFDONE;
@@ -330,6 +342,7 @@ static void fimd_disable_vblank(struct exynos_drm_crtc *crtc)
 
 		writel(val, ctx->regs + VIDINTCON0);
 	}
+	spin_unlock_irqrestore(&ctx->irq_lock, flags);
 }
 
 static void fimd_wait_for_vblank(struct exynos_drm_crtc *crtc)
@@ -824,6 +837,27 @@ static void fimd_shadow_protect_win(struct fimd_context *ctx,
 	writel(val, ctx->regs + reg);
 }
 
+static bool fimd_underrun_dbg = true;
+module_param(fimd_underrun_dbg, bool, 0644);
+static unsigned int fimd_underruns;
+module_param(fimd_underruns, uint, 0644);
+
+static void fimd_fifo_irq_arm(struct fimd_context *ctx, bool on)
+{
+	unsigned long flags;
+	u32 val;
+
+	spin_lock_irqsave(&ctx->irq_lock, flags);
+	val = readl(ctx->regs + VIDINTCON0);
+	val &= ~(VIDINTCON0_FIFIOSEL_MASK | VIDINTCON0_FIFOLEVEL_MASK |
+		 FIMD_INT_FIFO_EN);
+	if (on)
+		val |= FIMD_FIFOSEL_ALL | VIDINTCON0_FIFOLEVEL_EMPTY |
+		       FIMD_INT_FIFO_EN | VIDINTCON0_INT_ENABLE;
+	writel(val, ctx->regs + VIDINTCON0);
+	spin_unlock_irqrestore(&ctx->irq_lock, flags);
+}
+
 /* MIF/INT kHz per active window count, from the P4 note s3cfb busfreq table */
 #define FIMD_BUS_BOOST_MS	500
 
@@ -1161,6 +1195,8 @@ static void fimd_atomic_enable(struct exynos_drm_crtc *crtc)
 		fimd_enable_vblank(ctx->crtc);
 
 	fimd_commit(ctx->crtc);
+	if (!ctx->i80_if)
+		fimd_fifo_irq_arm(ctx, fimd_underrun_dbg);
 }
 
 static void fimd_atomic_disable(struct exynos_drm_crtc *crtc)
@@ -1291,9 +1327,23 @@ static irqreturn_t fimd_irq_handler(int irq, void *dev_id)
 
 	val = readl(ctx->regs + VIDINTCON1);
 
+	if (val & VIDINTCON1_INT_FIFO) {
+		fimd_fifo_irq_arm(ctx, false);
+		writel(VIDINTCON1_INT_FIFO, ctx->regs + VIDINTCON1);
+		fimd_underruns++;
+		dev_warn_ratelimited(ctx->dev,
+			"FIFO underrun: windows=%u mif=%lu\n", ctx->nr_win,
+			ctx->dmc_df ? ctx->dmc_df->previous_freq / 1000000 : 0);
+	}
+
 	clear_bit = ctx->i80_if ? VIDINTCON1_INT_I80 : VIDINTCON1_INT_FRAME;
-	if (val & clear_bit)
-		writel(clear_bit, ctx->regs + VIDINTCON1);
+	if (!(val & clear_bit))
+		goto out;
+	writel(clear_bit, ctx->regs + VIDINTCON1);
+
+	if (!ctx->i80_if &&
+	    !!(readl(ctx->regs + VIDINTCON0) & FIMD_INT_FIFO_EN) != fimd_underrun_dbg)
+		fimd_fifo_irq_arm(ctx, fimd_underrun_dbg);
 
 	/* check the crtc is detached already from encoder */
 	if (!ctx->drm_dev)
@@ -1407,6 +1457,7 @@ static int fimd_probe(struct platform_device *pdev)
 	ctx->suspended = true;
 	ctx->driver_data = of_device_get_match_data(dev);
 	mutex_init(&ctx->bus_lock);
+	spin_lock_init(&ctx->irq_lock);
 	INIT_DELAYED_WORK(&ctx->bus_boost_work, fimd_bus_boost_work);
 
 	if (of_property_read_bool(dev->of_node, "samsung,invert-vden"))
