@@ -84,6 +84,7 @@
 			linux,code = <KEY_VOLUMEDOWN>;
 			label = "volume down";
 			debounce-interval = <10>;
+			wakeup-source;
 		};
 
 		key-up {
@@ -91,6 +92,7 @@
 			linux,code = <KEY_VOLUMEUP>;
 			label = "volume up";
 			debounce-interval = <10>;
+			wakeup-source;
 		};
 
 		key-power {
