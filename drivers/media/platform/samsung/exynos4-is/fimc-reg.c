@@ -695,6 +695,9 @@ int fimc_hw_set_camera_type(struct fimc_dev *fimc,
 		/* TODO: add remaining supported formats. */
 		switch (vid_cap->ci_fmt.code) {
 		case MEDIA_BUS_FMT_VYUY8_2X8:
+		case MEDIA_BUS_FMT_UYVY8_2X8:
+		case MEDIA_BUS_FMT_YUYV8_2X8:
+		case MEDIA_BUS_FMT_YVYU8_2X8:
 			tmp = FIMC_REG_CSIIMGFMT_YCBCR422_8BIT;
 			break;
 		case MEDIA_BUS_FMT_JPEG_1X8:
