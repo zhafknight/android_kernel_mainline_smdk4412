@@ -9,6 +9,7 @@
 
 #include <linux/clk.h>
 #include <linux/component.h>
+#include <linux/delay.h>
 #include <linux/devfreq.h>
 #include <linux/kernel.h>
 #include <linux/mfd/syscon.h>
@@ -202,6 +203,9 @@ struct fimd_context {
 	struct dev_pm_qos_request	bus_req[2];
 	struct devfreq			*dmc_df;
 	struct delayed_work		bus_boost_work;
+	struct delayed_work		frame_check_work;
+	unsigned int			frame_irqs;
+	unsigned int			flush_irqs;
 	spinlock_t			irq_lock;
 	struct mutex			bus_lock;
 	bool				bus_boost;
@@ -860,6 +864,7 @@ static void fimd_fifo_irq_arm(struct fimd_context *ctx, bool on)
 
 /* MIF/INT kHz per active window count, from the P4 note s3cfb busfreq table */
 #define FIMD_BUS_BOOST_MS	500
+#define FIMD_FRAME_CHECK_MS	250
 
 static const u32 fimd_bus_khz[][2] = {
 	{ 0, 0 },
@@ -1032,6 +1037,37 @@ static void fimd_bus_qos_exit(struct fimd_context *ctx)
 	ctx->bus_qos = false;
 }
 
+/* A lost frame interrupt would block every later commit: report and re-arm. */
+static void fimd_frame_check_work(struct work_struct *work)
+{
+	struct fimd_context *ctx = container_of(to_delayed_work(work),
+					struct fimd_context, frame_check_work);
+	unsigned long flags;
+	u32 val, line;
+
+	if (!test_bit(0, &ctx->irq_flags) ||
+	    READ_ONCE(ctx->frame_irqs) != ctx->flush_irqs)
+		return;
+
+	spin_lock_irqsave(&ctx->irq_lock, flags);
+	val = readl(ctx->regs + VIDINTCON0);
+	line = readl(ctx->regs + VIDCON1);
+	udelay(100);
+	dev_err(ctx->dev,
+		"no frame interrupt: con0=%08x con1=%08x/%08x int=%08x/%08x shadow=%08x win=%08x/%08x/%08x\n",
+		readl(ctx->regs + VIDCON0), line,
+		readl(ctx->regs + VIDCON1), val,
+		readl(ctx->regs + VIDINTCON1), readl(ctx->regs + SHADOWCON),
+		readl(ctx->regs + WINCON(0)), readl(ctx->regs + WINCON(1)),
+		readl(ctx->regs + WINCON(2)));
+	val &= ~(VIDINTCON0_FRAMESEL0_MASK | VIDINTCON0_FRAMESEL1_MASK);
+	val |= VIDINTCON0_INT_ENABLE | VIDINTCON0_INT_FRAME |
+	       VIDINTCON0_FRAMESEL0_FRONTPORCH | VIDINTCON0_FRAMESEL1_NONE;
+	writel(VIDINTCON1_INT_FRAME, ctx->regs + VIDINTCON1);
+	writel(val, ctx->regs + VIDINTCON0);
+	spin_unlock_irqrestore(&ctx->irq_lock, flags);
+}
+
 static void fimd_atomic_begin(struct exynos_drm_crtc *crtc)
 {
 	struct fimd_context *ctx = crtc->ctx;
@@ -1059,6 +1095,12 @@ static void fimd_atomic_flush(struct exynos_drm_crtc *crtc)
 		fimd_shadow_protect_win(ctx, i, false);
 
 	exynos_crtc_handle_event(crtc);
+
+	if (!ctx->i80_if) {
+		ctx->flush_irqs = READ_ONCE(ctx->frame_irqs);
+		mod_delayed_work(system_wq, &ctx->frame_check_work,
+				 msecs_to_jiffies(FIMD_FRAME_CHECK_MS));
+	}
 }
 
 static void fimd_update_plane(struct exynos_drm_crtc *crtc,
@@ -1221,6 +1263,7 @@ static void fimd_atomic_disable(struct exynos_drm_crtc *crtc)
 
 	writel(0, ctx->regs + VIDCON0);
 
+	cancel_delayed_work_sync(&ctx->frame_check_work);
 	cancel_delayed_work_sync(&ctx->bus_boost_work);
 	ctx->nr_win = 0;
 	fimd_bus_boost_set(ctx, false);
@@ -1340,6 +1383,7 @@ static irqreturn_t fimd_irq_handler(int irq, void *dev_id)
 	if (!(val & clear_bit))
 		goto out;
 	writel(clear_bit, ctx->regs + VIDINTCON1);
+	WRITE_ONCE(ctx->frame_irqs, ctx->frame_irqs + 1);
 
 	if (!ctx->i80_if &&
 	    !!(readl(ctx->regs + VIDINTCON0) & FIMD_INT_FIFO_EN) != fimd_underrun_dbg)
@@ -1459,6 +1503,7 @@ static int fimd_probe(struct platform_device *pdev)
 	mutex_init(&ctx->bus_lock);
 	spin_lock_init(&ctx->irq_lock);
 	INIT_DELAYED_WORK(&ctx->bus_boost_work, fimd_bus_boost_work);
+	INIT_DELAYED_WORK(&ctx->frame_check_work, fimd_frame_check_work);
 
 	if (of_property_read_bool(dev->of_node, "samsung,invert-vden"))
 		ctx->vidcon1 |= VIDCON1_INV_VDEN;
