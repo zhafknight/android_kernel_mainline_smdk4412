@@ -1188,9 +1188,8 @@ static int enc_post_seq_start(struct s5p_mfc_ctx *ctx)
 
 	if (!IS_MFCV6_PLUS(dev)) {
 		ctx->state = MFCINST_RUNNING;
-		if (s5p_mfc_ctx_ready(ctx))
-			set_work_bit_irqsave(ctx);
-		s5p_mfc_hw_call(dev->mfc_ops, try_run, dev);
+		if (!s5p_mfc_ctx_ready(ctx))
+			clear_work_bit_irqsave(ctx);
 	} else {
 		ctx->pb_count = s5p_mfc_hw_call(dev->mfc_ops, get_enc_dpb_count, dev);
 		if (FW_HAS_E_MIN_SCRATCH_BUF(dev)) {

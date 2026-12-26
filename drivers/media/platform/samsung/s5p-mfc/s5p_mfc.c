@@ -696,7 +696,8 @@ static void s5p_mfc_handle_seq_done(struct s5p_mfc_ctx *ctx,
 		}
 	}
 	s5p_mfc_hw_call(dev->mfc_ops, clear_int_flags, dev);
-	clear_work_bit(ctx);
+	if (ctx->type != MFCINST_ENCODER || IS_MFCV6_PLUS(dev))
+		clear_work_bit(ctx);
 	WARN_ON(test_and_clear_bit(0, &dev->hw_lock) == 0);
 	s5p_mfc_clock_off(dev);
 	s5p_mfc_hw_call(dev->mfc_ops, try_run, dev);
