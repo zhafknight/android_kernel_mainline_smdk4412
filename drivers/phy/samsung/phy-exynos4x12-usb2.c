@@ -171,6 +171,9 @@ static void exynos4x12_isol(struct samsung_usb2_phy_instance *inst, bool on)
 	switch (inst->cfg->id) {
 	case EXYNOS4x12_DEVICE:
 	case EXYNOS4x12_HOST:
+		if (on && (drv->instances[EXYNOS4x12_DEVICE].int_cnt > 0 ||
+			   drv->instances[EXYNOS4x12_HOST].int_cnt > 0))
+			return;
 		offset = EXYNOS_4x12_USB_ISOL_OFFSET;
 		mask = EXYNOS_4x12_USB_ISOL_OTG;
 		break;
