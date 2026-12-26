@@ -317,8 +317,16 @@ static void s5p_mfc_dec_calc_dpb_size_v5(struct s5p_mfc_ctx *ctx)
 
 static void s5p_mfc_enc_calc_src_size_v5(struct s5p_mfc_ctx *ctx)
 {
-	if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12M) {
+	if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12) {
 		ctx->buf_width = ALIGN(ctx->img_width, S5P_FIMV_NV12M_HALIGN);
+		ctx->stride[0] = ctx->buf_width;
+		ctx->stride[1] = ctx->buf_width;
+		ctx->luma_size = ctx->buf_width * ctx->img_height;
+		ctx->chroma_size = ctx->buf_width * (ctx->img_height >> 1);
+	} else if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12M) {
+		ctx->buf_width = ALIGN(ctx->img_width, S5P_FIMV_NV12M_HALIGN);
+		ctx->stride[0] = ctx->buf_width;
+		ctx->stride[1] = ctx->buf_width;
 
 		ctx->luma_size = ALIGN(ctx->img_width, S5P_FIMV_NV12M_HALIGN)
 			* ALIGN(ctx->img_height, S5P_FIMV_NV12M_LVALIGN);
@@ -330,6 +338,8 @@ static void s5p_mfc_enc_calc_src_size_v5(struct s5p_mfc_ctx *ctx)
 			ALIGN(ctx->chroma_size, S5P_FIMV_NV12M_SALIGN);
 	} else if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12MT) {
 		ctx->buf_width = ALIGN(ctx->img_width, S5P_FIMV_NV12MT_HALIGN);
+		ctx->stride[0] = ctx->buf_width;
+		ctx->stride[1] = ctx->buf_width;
 
 		ctx->luma_size = ALIGN(ctx->img_width, S5P_FIMV_NV12MT_HALIGN)
 			* ALIGN(ctx->img_height, S5P_FIMV_NV12MT_VALIGN);
@@ -707,7 +717,8 @@ static int s5p_mfc_set_enc_params(struct s5p_mfc_ctx *ctx)
 	/* cyclic intra refresh */
 	mfc_write(dev, p->intra_refresh_mb, S5P_FIMV_ENC_CIR_CTRL);
 	/* memory structure cur. frame */
-	if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12M)
+	if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12 ||
+	    ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12M)
 		mfc_write(dev, 0, S5P_FIMV_ENC_MAP_FOR_CUR);
 	else if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12MT)
 		mfc_write(dev, 3, S5P_FIMV_ENC_MAP_FOR_CUR);
@@ -1136,7 +1147,8 @@ static int s5p_mfc_encode_one_frame_v5(struct s5p_mfc_ctx *ctx)
 	struct s5p_mfc_dev *dev = ctx->dev;
 	int cmd;
 	/* memory structure cur. frame */
-	if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12M)
+	if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12 ||
+	    ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12M)
 		mfc_write(dev, 0, S5P_FIMV_ENC_MAP_FOR_CUR);
 	else if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12MT)
 		mfc_write(dev, 3, S5P_FIMV_ENC_MAP_FOR_CUR);
@@ -1235,9 +1247,13 @@ static int s5p_mfc_run_enc_frame(struct s5p_mfc_ctx *ctx)
 			ctx->state = MFCINST_FINISHING;
 		} else {
 			src_y_addr = vb2_dma_contig_plane_dma_addr(
-					&src_mb->b->vb2_buf, 0);
-			src_c_addr = vb2_dma_contig_plane_dma_addr(
-					&src_mb->b->vb2_buf, 1);
+					&src_mb->b->vb2_buf, 0) +
+					src_mb->b->vb2_buf.planes[0].data_offset;
+			if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12)
+				src_c_addr = src_y_addr + ctx->luma_size;
+			else
+				src_c_addr = vb2_dma_contig_plane_dma_addr(
+						&src_mb->b->vb2_buf, 1);
 			s5p_mfc_set_enc_frame_buffer_v5(ctx, src_y_addr,
 								src_c_addr, 0);
 			if (src_mb->flags & MFC_BUF_FLAG_EOS)

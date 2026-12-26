@@ -32,6 +32,13 @@
 
 static const struct s5p_mfc_fmt formats[] = {
 	{
+		.fourcc		= V4L2_PIX_FMT_NV12,
+		.codec_mode	= S5P_MFC_CODEC_NONE,
+		.type		= MFC_FMT_RAW,
+		.num_planes	= 1,
+		.versions	= MFC_V5PLUS_BITS,
+	},
+	{
 		.fourcc		= V4L2_PIX_FMT_NV12MT_16X16,
 		.codec_mode	= S5P_MFC_CODEC_NONE,
 		.type		= MFC_FMT_RAW,
@@ -50,7 +57,7 @@ static const struct s5p_mfc_fmt formats[] = {
 		.codec_mode	= S5P_MFC_CODEC_NONE,
 		.type		= MFC_FMT_RAW,
 		.num_planes	= 2,
-		.versions	= MFC_V5PLUS_BITS,
+		.versions	= MFC_V6PLUS_BITS,
 	},
 	{
 		.fourcc		= V4L2_PIX_FMT_NV21M,
@@ -1202,7 +1209,12 @@ static void enc_src_addrs(struct s5p_mfc_ctx *ctx, struct vb2_buffer *vb,
 			  unsigned long *y, unsigned long *c, unsigned long *cr)
 {
 	*y = vb2_dma_contig_plane_dma_addr(vb, 0);
-	*c = vb2_dma_contig_plane_dma_addr(vb, 1);
+	if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12) {
+		*y += vb->planes[0].data_offset;
+		*c = *y + ctx->luma_size;
+	} else {
+		*c = vb2_dma_contig_plane_dma_addr(vb, 1);
+	}
 	*cr = vb->num_planes == 3 ? vb2_dma_contig_plane_dma_addr(vb, 2) : 0;
 }
 
@@ -1401,14 +1413,20 @@ static int vidioc_g_fmt(struct file *file, void *priv, struct v4l2_format *f)
 		pix_fmt_mp->pixelformat = ctx->src_fmt->fourcc;
 		pix_fmt_mp->num_planes = ctx->src_fmt->num_planes;
 
-		pix_fmt_mp->plane_fmt[0].bytesperline = ctx->stride[0];
-		pix_fmt_mp->plane_fmt[0].sizeimage = ctx->luma_size;
-		pix_fmt_mp->plane_fmt[1].bytesperline = ctx->stride[1];
-		pix_fmt_mp->plane_fmt[1].sizeimage = ctx->chroma_size;
-		if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_YUV420M || ctx->src_fmt->fourcc ==
-				V4L2_PIX_FMT_YVU420M) {
-			pix_fmt_mp->plane_fmt[2].bytesperline = ctx->stride[2];
-			pix_fmt_mp->plane_fmt[2].sizeimage = ctx->chroma_size_1;
+		if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12) {
+			pix_fmt_mp->plane_fmt[0].bytesperline = ctx->stride[0];
+			pix_fmt_mp->plane_fmt[0].sizeimage =
+				ctx->luma_size + ctx->chroma_size;
+		} else {
+			pix_fmt_mp->plane_fmt[0].bytesperline = ctx->stride[0];
+			pix_fmt_mp->plane_fmt[0].sizeimage = ctx->luma_size;
+			pix_fmt_mp->plane_fmt[1].bytesperline = ctx->stride[1];
+			pix_fmt_mp->plane_fmt[1].sizeimage = ctx->chroma_size;
+			if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_YUV420M ||
+			    ctx->src_fmt->fourcc == V4L2_PIX_FMT_YVU420M) {
+				pix_fmt_mp->plane_fmt[2].bytesperline = ctx->stride[2];
+				pix_fmt_mp->plane_fmt[2].sizeimage = ctx->chroma_size_1;
+			}
 		}
 	} else {
 		mfc_err("invalid buf type\n");
@@ -1495,14 +1513,21 @@ static int vidioc_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
 			ctx->img_width, ctx->img_height);
 
 		s5p_mfc_hw_call(dev->mfc_ops, enc_calc_src_size, ctx);
-		pix_fmt_mp->plane_fmt[0].sizeimage = ctx->luma_size;
-		pix_fmt_mp->plane_fmt[0].bytesperline = ctx->stride[0];
-		pix_fmt_mp->plane_fmt[1].sizeimage = ctx->chroma_size;
-		pix_fmt_mp->plane_fmt[1].bytesperline = ctx->stride[1];
-		if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_YUV420M || ctx->src_fmt->fourcc ==
-				V4L2_PIX_FMT_YVU420M) {
-			pix_fmt_mp->plane_fmt[2].bytesperline = ctx->stride[2];
-			pix_fmt_mp->plane_fmt[2].sizeimage = ctx->chroma_size_1;
+		pix_fmt_mp->num_planes = ctx->src_fmt->num_planes;
+		if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12) {
+			pix_fmt_mp->plane_fmt[0].sizeimage =
+				ctx->luma_size + ctx->chroma_size;
+			pix_fmt_mp->plane_fmt[0].bytesperline = ctx->stride[0];
+		} else {
+			pix_fmt_mp->plane_fmt[0].sizeimage = ctx->luma_size;
+			pix_fmt_mp->plane_fmt[0].bytesperline = ctx->stride[0];
+			pix_fmt_mp->plane_fmt[1].sizeimage = ctx->chroma_size;
+			pix_fmt_mp->plane_fmt[1].bytesperline = ctx->stride[1];
+			if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_YUV420M ||
+			    ctx->src_fmt->fourcc == V4L2_PIX_FMT_YVU420M) {
+				pix_fmt_mp->plane_fmt[2].bytesperline = ctx->stride[2];
+				pix_fmt_mp->plane_fmt[2].sizeimage = ctx->chroma_size_1;
+			}
 		}
 
 		ctx->src_bufs_cnt = 0;
@@ -2437,23 +2462,30 @@ static int s5p_mfc_queue_setup(struct vb2_queue *vq,
 		if (*buf_count > MFC_MAX_BUFFERS)
 			*buf_count = MFC_MAX_BUFFERS;
 
-		psize[0] = ctx->luma_size;
-		psize[1] = ctx->chroma_size;
-		if (ctx->src_fmt && (ctx->src_fmt->fourcc ==
-					V4L2_PIX_FMT_YUV420M || ctx->src_fmt->fourcc ==
-					V4L2_PIX_FMT_YVU420M))
-			psize[2] = ctx->chroma_size_1;
-
-		if (IS_MFCV6_PLUS(dev)) {
-			alloc_devs[0] = ctx->dev->mem_dev[BANK_L_CTX];
-			alloc_devs[1] = ctx->dev->mem_dev[BANK_L_CTX];
+		if (ctx->src_fmt && ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12) {
+			psize[0] = ctx->luma_size + ctx->chroma_size;
+			alloc_devs[0] = IS_MFCV6_PLUS(dev) ?
+				ctx->dev->mem_dev[BANK_L_CTX] :
+				ctx->dev->mem_dev[BANK_R_CTX];
+		} else {
+			psize[0] = ctx->luma_size;
+			psize[1] = ctx->chroma_size;
 			if (ctx->src_fmt && (ctx->src_fmt->fourcc ==
 						V4L2_PIX_FMT_YUV420M || ctx->src_fmt->fourcc ==
 						V4L2_PIX_FMT_YVU420M))
-				alloc_devs[2] = ctx->dev->mem_dev[BANK_L_CTX];
-		} else {
-			alloc_devs[0] = ctx->dev->mem_dev[BANK_R_CTX];
-			alloc_devs[1] = ctx->dev->mem_dev[BANK_R_CTX];
+				psize[2] = ctx->chroma_size_1;
+
+			if (IS_MFCV6_PLUS(dev)) {
+				alloc_devs[0] = ctx->dev->mem_dev[BANK_L_CTX];
+				alloc_devs[1] = ctx->dev->mem_dev[BANK_L_CTX];
+				if (ctx->src_fmt && (ctx->src_fmt->fourcc ==
+							V4L2_PIX_FMT_YUV420M || ctx->src_fmt->fourcc ==
+							V4L2_PIX_FMT_YVU420M))
+					alloc_devs[2] = ctx->dev->mem_dev[BANK_L_CTX];
+			} else {
+				alloc_devs[0] = ctx->dev->mem_dev[BANK_R_CTX];
+				alloc_devs[1] = ctx->dev->mem_dev[BANK_R_CTX];
+			}
 		}
 	} else {
 		mfc_err("invalid queue type: %d\n", vq->type);
@@ -2487,7 +2519,11 @@ static int s5p_mfc_buf_init(struct vb2_buffer *vb)
 		ctx->src_bufs[i].b = vbuf;
 		ctx->src_bufs[i].cookie.raw.luma =
 					vb2_dma_contig_plane_dma_addr(vb, 0);
-		ctx->src_bufs[i].cookie.raw.chroma =
+		if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12)
+			ctx->src_bufs[i].cookie.raw.chroma =
+				ctx->src_bufs[i].cookie.raw.luma + ctx->luma_size;
+		else
+			ctx->src_bufs[i].cookie.raw.chroma =
 					vb2_dma_contig_plane_dma_addr(vb, 1);
 		if (ctx->src_fmt->fourcc ==
 				V4L2_PIX_FMT_YUV420M || ctx->src_fmt->fourcc ==
@@ -2522,20 +2558,33 @@ static int s5p_mfc_buf_prepare(struct vb2_buffer *vb)
 		ret = check_vb_with_fmt(ctx->src_fmt, vb);
 		if (ret < 0)
 			return ret;
-		mfc_debug(2, "plane size: %ld, luma size: %d\n",
-			vb2_plane_size(vb, 0), ctx->luma_size);
-		mfc_debug(2, "plane size: %ld, chroma size: %d\n",
-			vb2_plane_size(vb, 1), ctx->chroma_size);
-		if (vb2_plane_size(vb, 0) < ctx->luma_size ||
-		    vb2_plane_size(vb, 1) < ctx->chroma_size) {
-			mfc_err("plane size is too small for output\n");
-			return -EINVAL;
-		}
-		if ((ctx->src_fmt->fourcc == V4L2_PIX_FMT_YUV420M ||
-		     ctx->src_fmt->fourcc == V4L2_PIX_FMT_YVU420M) &&
-		    (vb2_plane_size(vb, 2) < ctx->chroma_size_1)) {
-			mfc_err("plane size is too small for output\n");
-			return -EINVAL;
+		if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12) {
+			unsigned int offset = vb->planes[0].data_offset;
+
+			if (offset > vb2_plane_size(vb, 0) ||
+			    vb2_plane_size(vb, 0) - offset < ctx->luma_size + ctx->chroma_size) {
+				mfc_err("plane size is too small for NV12 output\n");
+				return -EINVAL;
+			}
+			if (!IS_MFCV6_PLUS(ctx->dev) &&
+			    !IS_ALIGNED(offset | ctx->luma_size, 1 << MFC_OFFSET_SHIFT))
+				return -EINVAL;
+		} else {
+			mfc_debug(2, "plane size: %ld, luma size: %d\n",
+				vb2_plane_size(vb, 0), ctx->luma_size);
+			mfc_debug(2, "plane size: %ld, chroma size: %d\n",
+				vb2_plane_size(vb, 1), ctx->chroma_size);
+			if (vb2_plane_size(vb, 0) < ctx->luma_size ||
+			    vb2_plane_size(vb, 1) < ctx->chroma_size) {
+				mfc_err("plane size is too small for output\n");
+				return -EINVAL;
+			}
+			if ((ctx->src_fmt->fourcc == V4L2_PIX_FMT_YUV420M ||
+			     ctx->src_fmt->fourcc == V4L2_PIX_FMT_YVU420M) &&
+			    (vb2_plane_size(vb, 2) < ctx->chroma_size_1)) {
+				mfc_err("plane size is too small for output\n");
+				return -EINVAL;
+			}
 		}
 	} else {
 		mfc_err("invalid queue type: %d\n", vq->type);
@@ -2741,7 +2790,8 @@ void s5p_mfc_enc_ctrls_delete(struct s5p_mfc_ctx *ctx)
 void s5p_mfc_enc_init(struct s5p_mfc_ctx *ctx)
 {
 	struct v4l2_format f;
-	f.fmt.pix_mp.pixelformat = DEF_SRC_FMT_ENC;
+	f.fmt.pix_mp.pixelformat = IS_MFCV6_PLUS(ctx->dev) ?
+		DEF_SRC_FMT_ENC : V4L2_PIX_FMT_NV12;
 	ctx->src_fmt = find_format(&f, MFC_FMT_RAW);
 	f.fmt.pix_mp.pixelformat = DEF_DST_FMT_ENC;
 	ctx->dst_fmt = find_format(&f, MFC_FMT_ENC);
