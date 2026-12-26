@@ -445,6 +445,56 @@ static void s5p_mfc_handle_frame(struct s5p_mfc_ctx *ctx,
 	unsigned int dec_frame_status;
 	struct s5p_mfc_buf *src_buf;
 	unsigned int res_change;
+	bool no_picture = false;
+
+	if (!IS_MFCV6_PLUS(dev) && ctx->codec_mode != S5P_MFC_CODEC_H264_DEC &&
+	    ctx->state == MFCINST_RUNNING && reason == S5P_MFC_R2H_CMD_ERR_RET &&
+	    err == S5P_FIMV_ERR_H264_NO_PICTURE_V5 &&
+	    !list_empty(&ctx->src_queue)) {
+		src_buf = list_entry(ctx->src_queue.next, struct s5p_mfc_buf, list);
+		list_del(&src_buf->list);
+		ctx->src_queue_cnt--;
+		ctx->consumed_stream = 0;
+		ctx->after_packed_pb = 0;
+		vb2_buffer_done(&src_buf->b->vb2_buf, VB2_BUF_STATE_DONE);
+		err = 0;
+		goto leave_handle_frame;
+	}
+
+	if (!IS_MFCV6_PLUS(dev) && ctx->codec_mode == S5P_MFC_CODEC_H264_DEC &&
+	    ctx->state == MFCINST_RUNNING && reason == S5P_MFC_R2H_CMD_ERR_RET &&
+	    !list_empty(&ctx->src_queue)) {
+		/* A standalone PPS consumes input without producing a picture. */
+		if (err == S5P_FIMV_ERR_H264_NO_PICTURE_V5) {
+			err = 0;
+			no_picture = true;
+			dst_frame_status = S5P_FIMV_DEC_STATUS_DECODING_ONLY;
+			goto complete_input;
+		}
+		/* Retry the first post-seek frame once without the DPB flush. */
+		if (err == S5P_FIMV_ERR_INCOMPLETE_FRAME && ctx->dpb_flush_flag) {
+			ctx->dpb_flush_flag = 0;
+			err = 0;
+			goto leave_handle_frame;
+		}
+	}
+
+	if (!IS_MFCV6_PLUS(dev) && reason == S5P_MFC_R2H_CMD_ERR_RET &&
+	    s5p_mfc_hw_call(dev->mfc_ops, err_dec, err) < dev->warn_start &&
+	    err != S5P_FIMV_ERR_NO_VALID_SEQ_HDR &&
+	    err != S5P_FIMV_ERR_INCOMPLETE_FRAME &&
+	    err != S5P_FIMV_ERR_TIMEOUT &&
+	    !list_empty(&ctx->src_queue)) {
+		mfc_err("ctx %d: decode error %u, frame dropped\n", ctx->num, err);
+		src_buf = list_entry(ctx->src_queue.next, struct s5p_mfc_buf, list);
+		list_del(&src_buf->list);
+		ctx->src_queue_cnt--;
+		ctx->consumed_stream = 0;
+		ctx->after_packed_pb = 0;
+		ctx->dpb_flush_flag = 0;
+		vb2_buffer_done(&src_buf->b->vb2_buf, VB2_BUF_STATE_ERROR);
+		goto leave_handle_frame;
+	}
 
 	dst_frame_status = s5p_mfc_hw_call(dev->mfc_ops, get_dspl_status, dev)
 				& S5P_FIMV_DEC_STATUS_DECODING_STATUS_MASK;
@@ -498,6 +548,7 @@ static void s5p_mfc_handle_frame(struct s5p_mfc_ctx *ctx,
 	} else {
 		mfc_debug(2, "No frame decode\n");
 	}
+complete_input:
 	/* Mark source buffer as complete */
 	if (dst_frame_status != S5P_FIMV_DEC_STATUS_DISPLAY_ONLY
 		&& !list_empty(&ctx->src_queue)) {
@@ -519,7 +570,8 @@ static void s5p_mfc_handle_frame(struct s5p_mfc_ctx *ctx,
 				ctx->state = MFCINST_FINISHING;
 			list_del(&src_buf->list);
 			ctx->src_queue_cnt--;
-			if (s5p_mfc_hw_call(dev->mfc_ops, err_dec, err) > 0)
+			if (no_picture ||
+			    s5p_mfc_hw_call(dev->mfc_ops, err_dec, err) > 0)
 				vb2_buffer_done(&src_buf->b->vb2_buf,
 						VB2_BUF_STATE_ERROR);
 			else
@@ -732,12 +784,20 @@ static irqreturn_t s5p_mfc_irq(int irq, void *priv)
 	switch (reason) {
 	case S5P_MFC_R2H_CMD_ERR_RET:
 		/* An error has occurred */
-		if (ctx->state == MFCINST_RUNNING &&
+		if ((ctx->state == MFCINST_RUNNING ||
+		     (!IS_MFCV6_PLUS(dev) && ctx->state == MFCINST_ABORT)) &&
 			(s5p_mfc_hw_call(dev->mfc_ops, err_dec, err) >=
 				dev->warn_start ||
+				(!IS_MFCV6_PLUS(dev) &&
+				 err == S5P_FIMV_ERR_H264_NO_PICTURE_V5 &&
+				 !list_empty(&ctx->src_queue)) ||
 				err == S5P_FIMV_ERR_NO_VALID_SEQ_HDR ||
 				err == S5P_FIMV_ERR_INCOMPLETE_FRAME ||
-				err == S5P_FIMV_ERR_TIMEOUT))
+				err == S5P_FIMV_ERR_TIMEOUT ||
+				/* v5 decode errors are per frame: drop it and go on */
+				(!IS_MFCV6_PLUS(dev) &&
+				 ctx->type == MFCINST_DECODER &&
+				 !list_empty(&ctx->src_queue))))
 			s5p_mfc_handle_frame(ctx, reason, err);
 		else
 			s5p_mfc_handle_error(dev, ctx, reason, err);
