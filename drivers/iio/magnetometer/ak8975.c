@@ -878,6 +878,10 @@ static void ak8975_fill_buffer(struct iio_dev *indio_dev)
 	if (ret < 0)
 		goto unlock;
 
+	ret = i2c_smbus_read_byte_data(client, def->ctrl_regs[ST2]);
+	if (ret < 0 || (ret & (def->ctrl_masks[ST2_DERR] | def->ctrl_masks[ST2_HOFL])))
+		goto unlock;
+
 	mutex_unlock(&data->lock);
 
 	/* Clamp to valid range. */
