@@ -101,6 +101,7 @@ struct mixer_context {
 	struct exynos_drm_crtc	*crtc;
 	struct exynos_drm_plane	planes[MIXER_WIN_NR];
 	unsigned long		flags;
+	bool			sd;
 
 	int			irq;
 	void __iomem		*mixer_regs;
@@ -426,17 +427,17 @@ static void mixer_cfg_scan(struct mixer_context *ctx, int width, int height)
 	mixer_reg_writemask(ctx, MXR_CFG, val, MXR_CFG_SCAN_MASK);
 }
 
-static void mixer_cfg_rgb_fmt(struct mixer_context *ctx, struct drm_display_mode *mode)
+static void mixer_cfg_csc(struct mixer_context *ctx)
 {
-	enum hdmi_quantization_range range = drm_default_rgb_quant_range(mode);
-	u32 val;
-
-	if (mode->vdisplay < 720) {
-		val = MXR_CFG_RGB601;
+	if (ctx->sd) {
+		mixer_reg_write(ctx, MXR_CM_COEFF_Y,
+			MXR_CSC_CT( 0.257,  0.504,  0.098) |
+			MXR_CM_COEFF_RGB_FULL);
+		mixer_reg_write(ctx, MXR_CM_COEFF_CB,
+			MXR_CSC_CT(-0.148, -0.291,  0.439));
+		mixer_reg_write(ctx, MXR_CM_COEFF_CR,
+			MXR_CSC_CT( 0.439, -0.368, -0.071));
 	} else {
-		val = MXR_CFG_RGB709;
-
-		/* Configure the BT.709 CSC matrix for full range RGB. */
 		mixer_reg_write(ctx, MXR_CM_COEFF_Y,
 			MXR_CSC_CT( 0.184,  0.614,  0.063) |
 			MXR_CM_COEFF_RGB_FULL);
@@ -445,6 +446,16 @@ static void mixer_cfg_rgb_fmt(struct mixer_context *ctx, struct drm_display_mode
 		mixer_reg_write(ctx, MXR_CM_COEFF_CR,
 			MXR_CSC_CT( 0.440, -0.399, -0.040));
 	}
+}
+
+static void mixer_cfg_rgb_fmt(struct mixer_context *ctx, struct drm_display_mode *mode)
+{
+	enum hdmi_quantization_range range = drm_default_rgb_quant_range(mode);
+	u32 val;
+
+	ctx->sd = mode->vdisplay < 720;
+	val = ctx->sd ? MXR_CFG_RGB601 : MXR_CFG_RGB709;
+	mixer_cfg_csc(ctx);
 
 	if (range == HDMI_QUANTIZATION_RANGE_FULL)
 		val |= MXR_CFG_QUANT_RANGE_FULL;
