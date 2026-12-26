@@ -27,6 +27,7 @@
 #include <linux/usb/gadget.h>
 #include <linux/usb/phy.h>
 #include <linux/usb/composite.h>
+#include <linux/pm_wakeup.h>
 
 
 #include "core.h"
@@ -1956,6 +1957,7 @@ static void dwc2_hsotg_process_control(struct dwc2_hsotg *hsotg,
 		switch (ctrl->bRequest) {
 		case USB_REQ_SET_ADDRESS:
 			hsotg->connected = 1;
+			__pm_stay_awake(hsotg->ws);
 			dcfg = dwc2_readl(hsotg, DCFG);
 			dcfg &= ~DCFG_DEVADDR_MASK;
 			dcfg |= (le16_to_cpu(ctrl->wValue) <<
@@ -3321,6 +3323,7 @@ void dwc2_hsotg_disconnect(struct dwc2_hsotg *hsotg)
 
 	hsotg->connected = 0;
 	hsotg->test_mode = 0;
+	__pm_relax(hsotg->ws);
 
 	/* all endpoints should be shutdown */
 	for (ep = 0; ep < hsotg->num_of_eps; ep++) {
@@ -5080,6 +5083,8 @@ int dwc2_gadget_init(struct dwc2_hsotg *hsotg)
 					  epnum, 0);
 	}
 
+	hsotg->ws = wakeup_source_register(dev, "dwc2-gadget");
+
 	dwc2_hsotg_dump(hsotg);
 
 	return 0;
@@ -5094,6 +5099,7 @@ int dwc2_hsotg_remove(struct dwc2_hsotg *hsotg)
 {
 	usb_del_gadget_udc(&hsotg->gadget);
 	dwc2_hsotg_ep_free_request(&hsotg->eps_out[0]->ep, hsotg->ctrl_req);
+	wakeup_source_unregister(hsotg->ws);
 
 	return 0;
 }
