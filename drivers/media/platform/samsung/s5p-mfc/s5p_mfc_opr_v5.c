@@ -277,6 +277,8 @@ static void s5p_mfc_dec_calc_dpb_size_v5(struct s5p_mfc_ctx *ctx)
 
 	ctx->buf_width = ALIGN(ctx->img_width, S5P_FIMV_NV12MT_HALIGN);
 	ctx->buf_height = ALIGN(ctx->img_height, S5P_FIMV_NV12MT_VALIGN);
+	ctx->stride[0] = ctx->buf_width;
+	ctx->stride[1] = ctx->buf_width;
 	mfc_debug(2,
 		"SEQ Done: Movie dimensions %dx%d, buffer dimensions: %dx%d\n",
 		ctx->img_width,	ctx->img_height, ctx->buf_width,
