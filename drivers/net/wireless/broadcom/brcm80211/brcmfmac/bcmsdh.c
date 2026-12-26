@@ -1232,11 +1232,16 @@ static int brcmf_ops_sdio_resume(struct device *dev)
 	bool cap_power_off = !!(func->card->host->caps & MMC_CAP_POWER_OFF_CARD);
 
 	brcmf_dbg(SDIO, "Enter: F%d\n", func->num);
-	if (func->num != 2)
+	/*
+	 * Function devices resume asynchronously, only F1 is ordered before
+	 * its child wiphy. A power cycled card needs F2 for the probe.
+	 */
+	if (func->num != ((!sdiodev->wowl_enabled && cap_power_off) ? 2 : 1))
 		return 0;
 
 	if (!sdiodev->wowl_enabled && cap_power_off) {
-		/* bus was powered off and device removed, probe again */
+		if (sdiodev->bus)
+			return 0;
 		ret = brcmf_sdiod_probe(sdiodev);
 		if (ret)
 			brcmf_err("Failed to probe device on resume\n");
