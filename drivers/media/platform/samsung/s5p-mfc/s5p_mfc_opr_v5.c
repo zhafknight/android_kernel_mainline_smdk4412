@@ -1176,6 +1176,19 @@ static int s5p_mfc_encode_one_frame_v5(struct s5p_mfc_ctx *ctx)
 		mfc_write(dev, 3, S5P_FIMV_ENC_MAP_FOR_CUR);
 	s5p_mfc_set_shared_buffer(ctx);
 
+	switch (xchg(&ctx->force_frame_type,
+		     V4L2_MPEG_MFC51_VIDEO_FORCE_FRAME_TYPE_DISABLED)) {
+	case V4L2_MPEG_MFC51_VIDEO_FORCE_FRAME_TYPE_I_FRAME:
+		mfc_write(dev, 1, S5P_FIMV_ENC_SI_CH0_FRAME_INS);
+		break;
+	case V4L2_MPEG_MFC51_VIDEO_FORCE_FRAME_TYPE_NOT_CODED:
+		mfc_write(dev, 2, S5P_FIMV_ENC_SI_CH0_FRAME_INS);
+		break;
+	default:
+		mfc_write(dev, 0, S5P_FIMV_ENC_SI_CH0_FRAME_INS);
+		break;
+	}
+
 	if (ctx->state == MFCINST_FINISHING)
 		cmd = S5P_FIMV_CH_LAST_FRAME;
 	else
