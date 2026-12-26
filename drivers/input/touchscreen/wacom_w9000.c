@@ -13,6 +13,7 @@
 #include <linux/i2c.h>
 #include <linux/input.h>
 #include <linux/input/touchscreen.h>
+#include <linux/input/wacom_w9000.h>
 #include <linux/ktime.h>
 #include <linux/mutex.h>
 #include <linux/pm_wakeup.h>
@@ -91,6 +92,16 @@ struct wacom_w9000_data {
 	ktime_t gesture_start_time;
 	ktime_t gesture_end_time;
 };
+
+static atomic64_t wacom_pen_seen = ATOMIC64_INIT(0);
+
+bool wacom_w9000_pen_near(unsigned int hold_ms)
+{
+	s64 seen = atomic64_read(&wacom_pen_seen);
+
+	return seen && ktime_get_ns() - seen < (u64)hold_ms * NSEC_PER_MSEC;
+}
+EXPORT_SYMBOL_GPL(wacom_w9000_pen_near);
 
 static int wacom_w9000_read(struct i2c_client *client, u8 command, int len, char *data)
 {
@@ -391,6 +402,7 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 	if (data[0] & BIT(7)) {
 		wacom_data->release_retries = 0;
 		wacom_data->pen_proximity = true;
+		atomic64_set(&wacom_pen_seen, ktime_get_ns());
 
 		touch = !!(data[0] & BIT(4));
 		side_button = !!(data[0] & BIT(5));
