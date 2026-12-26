@@ -802,6 +802,22 @@ static void fimc_is_debugfs_create(struct fimc_is *is)
 			    &fimc_is_fops);
 }
 
+static ssize_t fw_log_read(struct file *filp, struct kobject *kobj,
+			   const struct bin_attribute *attr, char *buf,
+			   loff_t off, size_t count)
+{
+	struct fimc_is *is = dev_get_drvdata(kobj_to_dev(kobj));
+
+	if (!is->memory.vaddr)
+		return -ENODATA;
+	if (off >= FIMC_IS_CPU_MEM_SIZE)
+		return 0;
+	count = min_t(size_t, count, FIMC_IS_CPU_MEM_SIZE - off);
+	memcpy(buf, is->memory.vaddr + off, count);
+	return count;
+}
+static const BIN_ATTR_RO(fw_log, FIMC_IS_CPU_MEM_SIZE);
+
 static int fimc_is_runtime_resume(struct device *dev);
 static int fimc_is_runtime_suspend(struct device *dev);
 
@@ -901,6 +917,8 @@ static int fimc_is_probe(struct platform_device *pdev)
 		goto err_pm;
 
 	fimc_is_debugfs_create(is);
+	if (device_create_bin_file(dev, &bin_attr_fw_log))
+		dev_warn(dev, "failed to create fw_log\n");
 
 	ret = fimc_is_request_firmware(is, FIMC_IS_FW_FILENAME);
 	if (ret < 0)
