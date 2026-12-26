@@ -157,6 +157,17 @@
 		enable-active-high;
 	};
 
+	headset_mic_bias_reg: voltage-regulator-headset-mic {
+		compatible = "regulator-fixed";
+		regulator-name = "EAR_MICBIAS_LDO_2.8V";
+		pinctrl-names = "default";
+		pinctrl-0 = <&ear_mic_bias>;
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpios = <&gpj0 3 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
 	vbatt: voltage-regulator-6 {
 		compatible = "regulator-fixed";
 		regulator-name = "VBATT";
@@ -440,9 +451,16 @@
 		compatible = "samsung,midas-audio";
 		model = "p4note";
 		mic-bias-supply = <&mic_bias_reg>;
+		headset-mic-bias-supply = <&headset_mic_bias_reg>;
 		lineout-sel-gpios = <&gpj1 2 GPIO_ACTIVE_HIGH>;
+		headset-detect-gpios = <&gpx0 3 GPIO_ACTIVE_LOW>;
+		headset-key-gpios = <&gpx3 6 GPIO_ACTIVE_HIGH>;
+		io-channels = <&stmpe_adc 0>;
+		io-channel-names = "headset-detect";
+		samsung,headset-4pole-threshold-microvolt = <1200 2600>;
+		samsung,headset-button-threshold-microvolt = <0 227 360>;
 		pinctrl-names = "default";
-		pinctrl-0 = <&lineout_en>;
+		pinctrl-0 = <&lineout_en &headset_detect &headset_key>;
 
 		samsung,audio-routing =
 			"HP", "HPOUT1L",
@@ -1356,6 +1374,12 @@
 		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
 	};
 
+	ear_mic_bias: ear-mic-bias-pins {
+		samsung,pins = "gpj0-3";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
 	mhl_rst: mhl-rst-pins {
 		samsung,pins = "gpf3-4";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
@@ -1522,6 +1546,18 @@
 	accessory_en: accessory-en-pins {
 		samsung,pins = "gpl2-6";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	headset_detect: headset-detect-pins {
+		samsung,pins = "gpx0-3";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	headset_key: headset-key-pins {
+		samsung,pins = "gpx3-6";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
 		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
 	};
 
