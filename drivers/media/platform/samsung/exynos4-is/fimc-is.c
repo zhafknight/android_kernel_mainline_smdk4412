@@ -323,14 +323,24 @@ int fimc_is_wait_event(struct fimc_is *is, unsigned long bit,
 	return 0;
 }
 
+static void fimc_is_load_firmware(const struct firmware *fw, void *context);
+
 int fimc_is_start_firmware(struct fimc_is *is)
 {
 	struct device *dev = &is->pdev->dev;
 	int ret;
 
 	if (is->fw.f_w == NULL) {
-		dev_err(dev, "firmware is not loaded\n");
-		return -EINVAL;
+		const struct firmware *fw;
+
+		ret = request_firmware(&fw, FIMC_IS_FW_FILENAME, dev);
+		if (ret < 0) {
+			dev_err(dev, "firmware is not loaded\n");
+			return ret;
+		}
+		fimc_is_load_firmware(fw, is);
+		if (is->fw.f_w == NULL)
+			return -EINVAL;
 	}
 
 	memcpy(is->memory.vaddr, is->fw.f_w->data, is->fw.f_w->size);
@@ -412,7 +422,10 @@ static void fimc_is_load_firmware(const struct firmware *fw, void *context)
 
 	is->fw.size = fw->size;
 
-	ret = fimc_is_alloc_cpu_memory(is);
+	if (!is->memory.vaddr)
+		ret = fimc_is_alloc_cpu_memory(is);
+	else
+		ret = 0;
 	if (ret < 0) {
 		dev_err(dev, "failed to allocate FIMC-IS CPU memory\n");
 		goto done;
