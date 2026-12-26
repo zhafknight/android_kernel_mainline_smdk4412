@@ -72,6 +72,13 @@ config SAMSUNG_PM_CHECK_CHUNKSIZE
 	  the CRC data block will take more memory, but will identify any
 	  faults with better precision.
 
+config EXYNOS_CORE_PARK
+	bool "Exynos4412 core parking for AFTR idle"
+	depends on ARCH_EXYNOS4 && HOTPLUG_CPU && CPU_FREQ && ARM_EXYNOS_CPUIDLE
+	help
+	  Take the secondary cores offline at low load while user space allows
+	  it (screen off), so CPU0 can enter the ARM power down idle state.
+
 config EXYNOS_REGULATOR_COUPLER
 	bool "Exynos SoC Regulator Coupler" if COMPILE_TEST
 	depends on ARCH_EXYNOS || COMPILE_TEST
