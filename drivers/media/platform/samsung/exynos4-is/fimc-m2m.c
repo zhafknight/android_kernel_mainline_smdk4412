@@ -446,7 +446,7 @@ static int fimc_m2m_try_selection(struct fimc_ctx *ctx,
 {
 	struct fimc_dev *fimc = ctx->fimc_dev;
 	const struct fimc_frame *f;
-	u32 min_size, halign, depth = 0;
+	u32 min_size, walign, halign, depth = 0;
 	int i;
 
 	if (s->r.top < 0 || s->r.left < 0) {
@@ -468,6 +468,9 @@ static int fimc_m2m_try_selection(struct fimc_ctx *ctx,
 
 	min_size = (f == &ctx->s_frame) ?
 		fimc->variant->min_inp_pixsize : fimc->variant->min_out_pixsize;
+	/* RGB output DMA takes any even width. */
+	walign = (f == &ctx->d_frame && fimc_fmt_is_rgb(f->fmt->color)) ?
+		1 : ffs(min_size) - 1;
 
 	/* Get pixel alignment constraints. */
 	if (fimc->variant->min_vsize_align == 1)
@@ -479,7 +482,7 @@ static int fimc_m2m_try_selection(struct fimc_ctx *ctx,
 		depth += f->fmt->depth[i];
 
 	v4l_bound_align_image(&s->r.width, min_size, f->o_width,
-			      ffs(min_size) - 1,
+			      walign,
 			      &s->r.height, min_size, f->o_height,
 			      halign, 64/(ALIGN(depth, 8)));
 
