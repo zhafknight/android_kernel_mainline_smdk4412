@@ -14,5 +14,68 @@
 	compatible = "samsung,n8000", "samsung,p4note", "samsung,exynos4412", "samsung,exynos4";
 	chassis-type = "tablet";
 
-	/* this is the 3g variant */
+	modem {
+		compatible = "infineon,xmm6262", "infineon,xmm6260";
+		pinctrl-names = "default";
+		pinctrl-0 = <&modem_ctrl &modem_wake &modem_inputs &modem_bias &modem_flm>;
+
+		interrupt-parent = <&gpx1>;
+		interrupts = <1 IRQ_TYPE_EDGE_BOTH>;
+		wakeup-source;
+
+		enable-gpios = <&gpl2 5 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpx3 2 GPIO_ACTIVE_LOW>;
+		reset-req-gpios = <&gpm3 3 GPIO_ACTIVE_LOW>;
+		pda-active-gpios = <&gpl1 0 GPIO_ACTIVE_HIGH>;
+		active-state-gpios = <&gpl0 0 GPIO_ACTIVE_HIGH>;
+
+		cp-wake-gpios = <&gpx1 0 GPIO_ACTIVE_HIGH>;
+		ap-wake-gpios = <&gpx1 1 GPIO_ACTIVE_HIGH>;
+		phone-active-gpios = <&gpx1 6 GPIO_ACTIVE_HIGH>;
+		cp-dump-gpios = <&gpx1 2 GPIO_ACTIVE_HIGH>;
+
+		vbat-supply = <&vbatt>;
+		clocks = <&max77686 MAX77686_CLK_CP>;
+	};
+};
+
+&ehci {
+	phys = <&exynos_usbphy 2>;
+	phy-names = "hsic0";
+	status = "okay";
+};
+
+&pinctrl_0 {
+	modem_flm: modem-flm-pins {
+		samsung,pins = "gpa1-4", "gpa1-5";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-val = <0>;
+	};
+};
+
+&pinctrl_1 {
+	modem_bias: modem-bias-pins {
+		samsung,pins = "gpm2-4", "gpm3-4";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-val = <0>;
+	};
+
+	modem_inputs: modem-inputs-pins {
+		samsung,pins = "gpx1-2", "gpx1-6";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	modem_ctrl: modem-ctrl-pins {
+		samsung,pins = "gpl0-0", "gpl1-0", "gpl2-5", "gpm3-3", "gpx3-2";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	modem_wake: modem-wake-pins {
+		samsung,pins = "gpx1-0", "gpx1-1";
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
 };
