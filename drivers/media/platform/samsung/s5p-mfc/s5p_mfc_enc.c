@@ -1490,7 +1490,8 @@ static int vidioc_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
 	ret = vidioc_try_fmt(file, priv, f);
 	if (ret)
 		return ret;
-	if (ctx->vq_src.streaming || ctx->vq_dst.streaming) {
+	if (ctx->vq_src.streaming || ctx->vq_dst.streaming ||
+	    (!IS_MFCV6_PLUS(dev) && ctx->bank1.virt)) {
 		v4l2_err(&dev->v4l2_dev, "%s queue busy\n", __func__);
 		ret = -EBUSY;
 		goto out;
@@ -1560,8 +1561,10 @@ static int vidioc_reqbufs(struct file *file, void *priv,
 		if (reqbufs->count == 0) {
 			mfc_debug(2, "Freeing buffers\n");
 			ret = vb2_reqbufs(&ctx->vq_dst, reqbufs);
-			s5p_mfc_hw_call(dev->mfc_ops, release_codec_buffers,
-					ctx);
+			if (ret)
+				return ret;
+			if (IS_MFCV6_PLUS(dev))
+				s5p_mfc_hw_call(dev->mfc_ops, release_codec_buffers, ctx);
 			ctx->capture_state = QUEUE_FREE;
 			return ret;
 		}
@@ -1581,8 +1584,10 @@ static int vidioc_reqbufs(struct file *file, void *priv,
 		if (reqbufs->count == 0) {
 			mfc_debug(2, "Freeing buffers\n");
 			ret = vb2_reqbufs(&ctx->vq_src, reqbufs);
-			s5p_mfc_hw_call(dev->mfc_ops, release_codec_buffers,
-					ctx);
+			if (ret)
+				return ret;
+			if (IS_MFCV6_PLUS(dev))
+				s5p_mfc_hw_call(dev->mfc_ops, release_codec_buffers, ctx);
 			ctx->output_state = QUEUE_FREE;
 			return ret;
 		}
@@ -1716,6 +1721,17 @@ static int vidioc_streamon(struct file *file, void *priv,
 			   enum v4l2_buf_type type)
 {
 	struct s5p_mfc_ctx *ctx = file_to_ctx(file);
+
+	if (type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
+	    !IS_MFCV6_PLUS(ctx->dev) && !ctx->bank1.virt) {
+		int ret;
+
+		if (!ctx->img_width || !ctx->img_height)
+			return -EINVAL;
+		ret = s5p_mfc_hw_call(ctx->dev->mfc_ops, alloc_codec_buffers, ctx);
+		if (ret)
+			return ret;
+	}
 
 	if (type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
 		return vb2_streamon(&ctx->vq_src, type);

@@ -166,6 +166,21 @@ static int s5p_mfc_alloc_codec_buffers_v5(struct s5p_mfc_ctx *ctx)
 	default:
 		break;
 	}
+	if (ctx->type == MFCINST_ENCODER) {
+		ret = s5p_mfc_alloc_generic_buf(dev, BANK_L_CTX, &ctx->bank1);
+		if (ret)
+			return ret;
+		ret = s5p_mfc_alloc_generic_buf(dev, BANK_R_CTX, &ctx->bank2);
+		if (ret || ctx->bank1.dma < dev->dma_base[BANK_L_CTX] ||
+		    ctx->bank2.dma < dev->dma_base[BANK_R_CTX]) {
+			if (!ret)
+				s5p_mfc_release_generic_buf(dev, &ctx->bank2);
+			s5p_mfc_release_generic_buf(dev, &ctx->bank1);
+			return -ENOMEM;
+		}
+		return 0;
+	}
+
 	/* Allocate only if memory from bank 1 is necessary */
 	if (ctx->bank1.size > 0) {
 
@@ -192,6 +207,13 @@ static int s5p_mfc_alloc_codec_buffers_v5(struct s5p_mfc_ctx *ctx)
 /* Release buffers allocated for codec */
 static void s5p_mfc_release_codec_buffers_v5(struct s5p_mfc_ctx *ctx)
 {
+	if (ctx->type == MFCINST_ENCODER) {
+		if (ctx->bank1.virt)
+			s5p_mfc_release_generic_buf(ctx->dev, &ctx->bank1);
+		if (ctx->bank2.virt)
+			s5p_mfc_release_generic_buf(ctx->dev, &ctx->bank2);
+		return;
+	}
 	s5p_mfc_release_priv_buf(ctx->dev, &ctx->bank1);
 	s5p_mfc_release_priv_buf(ctx->dev, &ctx->bank2);
 }
