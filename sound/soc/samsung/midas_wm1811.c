@@ -34,6 +34,7 @@ struct midas_priv {
 	struct gpio_desc *gpio_headset_key;
 	struct iio_channel *adc_headset_detect;
 	unsigned int fll1_rate;
+	unsigned int aif1_rate;
 
 	struct snd_soc_jack headset_jack;
 };
@@ -169,7 +170,7 @@ static int midas_start_fll1(struct snd_soc_pcm_runtime *rtd, unsigned int rate)
 	int ret;
 
 	if (!rate)
-		rate = priv->fll1_rate;
+		rate = priv->fll1_rate ?: priv->aif1_rate;
 	/*
 	 * If no new rate is requested, set FLL1 to a sane default for jack
 	 * detection.
@@ -241,6 +242,7 @@ static int midas_aif1_hw_params(struct snd_pcm_substream *substream,
 				struct snd_pcm_hw_params *params)
 {
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct midas_priv *priv = snd_soc_card_get_drvdata(rtd->card);
 	unsigned int pll_out;
 
 	/* AIF1CLK should be at least 3MHz for "optimal performance" */
@@ -249,6 +251,7 @@ static int midas_aif1_hw_params(struct snd_pcm_substream *substream,
 	else
 		pll_out = params_rate(params) * 256;
 
+	priv->aif1_rate = pll_out;
 	return midas_start_fll1(rtd, pll_out);
 }
 
