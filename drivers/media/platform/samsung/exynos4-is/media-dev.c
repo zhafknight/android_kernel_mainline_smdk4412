@@ -1418,6 +1418,10 @@ static const struct v4l2_async_notifier_operations subdev_notifier_ops = {
 	.complete = subdev_notifier_complete,
 };
 
+static bool subdev_api;
+module_param(subdev_api, bool, 0444);
+MODULE_PARM_DESC(subdev_api, "Default to sub-device configuration mode");
+
 static int fimc_md_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1449,7 +1453,7 @@ static int fimc_md_probe(struct platform_device *pdev)
 	strscpy(v4l2_dev->name, "s5p-fimc-md", sizeof(v4l2_dev->name));
 
 	fmd->use_isp = fimc_md_is_isp_available(dev->of_node);
-	fmd->user_subdev_api = true;
+	fmd->user_subdev_api = subdev_api;
 
 	media_device_init(&fmd->media_dev);
 
