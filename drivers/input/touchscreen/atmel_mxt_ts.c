@@ -20,6 +20,7 @@
 #include <linux/i2c.h>
 #include <linux/input/mt.h>
 #include <linux/input/touchscreen.h>
+#include <linux/input/wacom_w9000.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/of.h>
@@ -287,6 +288,14 @@ struct mxt_cfg {
 };
 
 /* Each client has this additional data */
+static unsigned int palm_area = 30;
+module_param(palm_area, uint, 0644);
+MODULE_PARM_DESC(palm_area, "Contact area reported as a palm (0 = off)");
+
+static unsigned int pen_hold_ms = 300;
+module_param(pen_hold_ms, uint, 0644);
+MODULE_PARM_DESC(pen_hold_ms, "Reject new touches this long after the last pen event (0 = off)");
+
 struct mxt_data {
 	struct i2c_client *client;
 	struct input_dev *input_dev;
@@ -300,6 +309,8 @@ struct mxt_data {
 	bool invertx;
 	bool inverty;
 	bool xy_switch;
+	unsigned long touch_slots;
+	unsigned long palm_slots;
 	u8 xsize;
 	u8 ysize;
 	bool in_bootloader;
@@ -1020,6 +1031,18 @@ static void mxt_input_sync(struct mxt_data *data)
 	input_sync(data->input_dev);
 }
 
+/* A rejected contact stays a palm until it is lifted. */
+static bool mxt_touch_is_palm(struct mxt_data *data, int id, int area)
+{
+	bool new = !__test_and_set_bit(id, &data->touch_slots);
+
+	if ((palm_area && area >= palm_area) ||
+	    (new && pen_hold_ms && wacom_w9000_pen_near(pen_hold_ms)))
+		__set_bit(id, &data->palm_slots);
+
+	return test_bit(id, &data->palm_slots);
+}
+
 static void mxt_proc_t9_message(struct mxt_data *data, u8 *message)
 {
 	struct device *dev = &data->client->dev;
@@ -1030,6 +1053,7 @@ static void mxt_proc_t9_message(struct mxt_data *data, u8 *message)
 	int y;
 	int area;
 	int amplitude;
+	int tool = MT_TOOL_FINGER;
 
 	id = message[0] - data->T9_reportid_min;
 	status = message[1];
@@ -1060,6 +1084,11 @@ static void mxt_proc_t9_message(struct mxt_data *data, u8 *message)
 
 	input_mt_slot(input_dev, id);
 
+	if (status & MXT_T9_PRESS) {
+		__clear_bit(id, &data->touch_slots);
+		__clear_bit(id, &data->palm_slots);
+	}
+
 	if (status & MXT_T9_DETECT) {
 		/*
 		 * Multiple bits may be set if the host is slow to read
@@ -1067,6 +1096,8 @@ static void mxt_proc_t9_message(struct mxt_data *data, u8 *message)
 		 * have happened.
 		 */
 		if (status & MXT_T9_RELEASE) {
+			__clear_bit(id, &data->touch_slots);
+			__clear_bit(id, &data->palm_slots);
 			input_mt_report_slot_inactive(input_dev);
 			mxt_input_sync(data);
 		}
@@ -1075,13 +1106,18 @@ static void mxt_proc_t9_message(struct mxt_data *data, u8 *message)
 		if (!amplitude)
 			amplitude = MXT_PRESSURE_DEFAULT;
 
+		if (mxt_touch_is_palm(data, id, area))
+			tool = MT_TOOL_PALM;
+
 		/* Touch active */
-		input_mt_report_slot_state(input_dev, MT_TOOL_FINGER, 1);
+		input_mt_report_slot_state(input_dev, tool, 1);
 		touchscreen_report_pos(input_dev, &data->prop, x, y, true);
 		input_report_abs(input_dev, ABS_MT_PRESSURE, amplitude);
 		input_report_abs(input_dev, ABS_MT_TOUCH_MAJOR, area);
 	} else {
 		/* Touch no longer active, close out slot */
+		__clear_bit(id, &data->touch_slots);
+		__clear_bit(id, &data->palm_slots);
 		input_mt_report_slot_inactive(input_dev);
 	}
 
@@ -2374,9 +2410,8 @@ static int mxt_initialize_input_device(struct mxt_data *data)
 		goto err_free_mem;
 	}
 
+	input_set_abs_params(input_dev, ABS_MT_TOOL_TYPE, 0, MT_TOOL_MAX, 0, 0);
 	if (data->multitouch == MXT_TOUCH_MULTITOUCHSCREEN_T100) {
-		input_set_abs_params(input_dev, ABS_MT_TOOL_TYPE,
-				     0, MT_TOOL_MAX, 0, 0);
 		input_set_abs_params(input_dev, ABS_MT_DISTANCE,
 				     MXT_DISTANCE_ACTIVE_TOUCH,
 				     MXT_DISTANCE_HOVERING,
