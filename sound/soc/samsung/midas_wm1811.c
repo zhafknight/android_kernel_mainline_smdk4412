@@ -384,6 +384,8 @@ static int midas_set_bias_level(struct snd_soc_card *card,
 
 	switch (level) {
 	case SND_SOC_BIAS_STANDBY:
+		if (snd_soc_dapm_get_bias_level(dapm) != SND_SOC_BIAS_PREPARE)
+			break;
 		return midas_stop_fll1(rtd);
 	case SND_SOC_BIAS_PREPARE:
 		return midas_start_fll1(rtd, 0);
