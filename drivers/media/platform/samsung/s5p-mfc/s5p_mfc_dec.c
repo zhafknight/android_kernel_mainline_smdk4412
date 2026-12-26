@@ -47,7 +47,7 @@ static const struct s5p_mfc_fmt formats[] = {
 		.codec_mode	= S5P_MFC_CODEC_NONE,
 		.type		= MFC_FMT_RAW,
 		.num_planes	= 2,
-		.versions	= MFC_V5PLUS_BITS,
+		.versions	= MFC_V6PLUS_BITS,
 	},
 	{
 		.fourcc		= V4L2_PIX_FMT_NV21M,
@@ -1033,40 +1033,14 @@ static int s5p_mfc_buf_init(struct vb2_buffer *vb)
 		}
 		i = vb->index;
 		ctx->dst_bufs[i].b = vbuf;
-		ctx->dst_bufs[i].use_shadow = false;
-		if (!IS_MFCV6_PLUS(ctx->dev) &&
-		    ctx->dst_fmt->fourcc == V4L2_PIX_FMT_NV12M) {
-			struct s5p_mfc_dev *dev = ctx->dev;
-			int ret;
-
-			ctx->dst_bufs[i].shadow_luma.size = ctx->luma_size;
-			ret = s5p_mfc_alloc_priv_buf(dev, BANK_R_CTX,
-						     &ctx->dst_bufs[i].shadow_luma);
-			if (ret)
-				return ret;
-			ctx->dst_bufs[i].shadow_chroma.size = ctx->chroma_size;
-			ret = s5p_mfc_alloc_priv_buf(dev, BANK_L_CTX,
-						     &ctx->dst_bufs[i].shadow_chroma);
-			if (ret) {
-				s5p_mfc_release_priv_buf(dev, &ctx->dst_bufs[i].shadow_luma);
-				return ret;
-			}
-			ctx->dst_bufs[i].cookie.raw.luma =
-				ctx->dst_bufs[i].shadow_luma.dma;
-			ctx->dst_bufs[i].cookie.raw.chroma =
-				ctx->dst_bufs[i].shadow_chroma.dma;
-			ctx->dst_bufs[i].use_shadow = true;
-		} else {
-			ctx->dst_bufs[i].cookie.raw.luma =
-						vb2_dma_contig_plane_dma_addr(vb, 0);
-			ctx->dst_bufs[i].cookie.raw.chroma =
-						vb2_dma_contig_plane_dma_addr(vb, 1);
-			if (ctx->dst_fmt->fourcc == V4L2_PIX_FMT_YUV420M ||
-			    ctx->dst_fmt->fourcc == V4L2_PIX_FMT_YVU420M) {
-				ctx->dst_bufs[i].cookie.raw.chroma_1 =
-						vb2_dma_contig_plane_dma_addr(vb, 2);
-			}
-		}
+		ctx->dst_bufs[i].cookie.raw.luma =
+					vb2_dma_contig_plane_dma_addr(vb, 0);
+		ctx->dst_bufs[i].cookie.raw.chroma =
+					vb2_dma_contig_plane_dma_addr(vb, 1);
+		if (ctx->dst_fmt->fourcc == V4L2_PIX_FMT_YUV420M ||
+		    ctx->dst_fmt->fourcc == V4L2_PIX_FMT_YVU420M)
+			ctx->dst_bufs[i].cookie.raw.chroma_1 =
+					vb2_dma_contig_plane_dma_addr(vb, 2);
 		ctx->dst_bufs_cnt++;
 	} else if (vq->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
 		if (IS_ERR_OR_NULL(ERR_PTR(
@@ -1089,21 +1063,6 @@ static int s5p_mfc_buf_init(struct vb2_buffer *vb)
 		return -EINVAL;
 	}
 	return 0;
-}
-
-static void s5p_mfc_buf_cleanup(struct vb2_buffer *vb)
-{
-	struct vb2_queue *vq = vb->vb2_queue;
-	struct s5p_mfc_ctx *ctx = vb2_get_drv_priv(vq);
-
-	if (vq->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
-	    ctx->dst_bufs[vb->index].use_shadow) {
-		s5p_mfc_release_priv_buf(ctx->dev,
-					 &ctx->dst_bufs[vb->index].shadow_luma);
-		s5p_mfc_release_priv_buf(ctx->dev,
-					 &ctx->dst_bufs[vb->index].shadow_chroma);
-		ctx->dst_bufs[vb->index].use_shadow = false;
-	}
 }
 
 static int s5p_mfc_start_streaming(struct vb2_queue *q, unsigned int count)
@@ -1141,11 +1100,6 @@ static void s5p_mfc_stop_streaming(struct vb2_queue *q)
 		spin_lock_irqsave(&dev->irqlock, flags);
 	}
 	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
-		spin_unlock_irqrestore(&dev->irqlock, flags);
-		cancel_work_sync(&ctx->detile_work);
-		spin_lock_irqsave(&dev->irqlock, flags);
-		s5p_mfc_cleanup_queue(&ctx->detile_queue, &ctx->vq_dst);
-		INIT_LIST_HEAD(&ctx->detile_queue);
 		s5p_mfc_cleanup_queue(&ctx->dst_queue, &ctx->vq_dst);
 		INIT_LIST_HEAD(&ctx->dst_queue);
 		ctx->dst_queue_cnt = 0;
@@ -1207,7 +1161,6 @@ static void s5p_mfc_buf_queue(struct vb2_buffer *vb)
 static const struct vb2_ops s5p_mfc_dec_qops = {
 	.queue_setup		= s5p_mfc_queue_setup,
 	.buf_init		= s5p_mfc_buf_init,
-	.buf_cleanup		= s5p_mfc_buf_cleanup,
 	.start_streaming	= s5p_mfc_start_streaming,
 	.stop_streaming		= s5p_mfc_stop_streaming,
 	.buf_queue		= s5p_mfc_buf_queue,
