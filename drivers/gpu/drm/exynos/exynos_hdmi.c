@@ -112,6 +112,12 @@ struct hdmi_audio {
 	struct hdmi_audio_infoframe	infoframe;
 	struct hdmi_codec_params	params;
 	bool				mute;
+
+	/* protects the fields below */
+	struct mutex			plug_mutex;
+	hdmi_codec_plugged_cb		plugged_cb;
+	struct device			*codec_dev;
+	bool				plugged;
 };
 
 struct hdmi_context {
@@ -1545,6 +1551,19 @@ static void hdmiphy_disable(struct hdmi_context *hdata)
 	hdata->powered = false;
 }
 
+static void hdmi_audio_report(struct hdmi_context *hdata, bool plugged)
+{
+	struct hdmi_audio *audio = &hdata->audio;
+
+	mutex_lock(&audio->plug_mutex);
+	if (audio->plugged != plugged) {
+		audio->plugged = plugged;
+		if (audio->plugged_cb)
+			audio->plugged_cb(audio->codec_dev, plugged);
+	}
+	mutex_unlock(&audio->plug_mutex);
+}
+
 static void hdmi_enable(struct drm_encoder *encoder)
 {
 	struct hdmi_context *hdata = encoder_to_hdmi(encoder);
@@ -1555,11 +1574,17 @@ static void hdmi_enable(struct drm_encoder *encoder)
 	hdmi_conf_apply(hdata);
 
 	mutex_unlock(&hdata->mutex);
+
+	/* without an EDID assume an HDTV that takes stereo PCM */
+	hdmi_audio_report(hdata, !hdata->connector.edid_blob_ptr ||
+				 hdata->connector.display_info.has_audio);
 }
 
 static void hdmi_disable(struct drm_encoder *encoder)
 {
 	struct hdmi_context *hdata = encoder_to_hdmi(encoder);
+
+	hdmi_audio_report(hdata, false);
 
 	mutex_lock(&hdata->mutex);
 
@@ -1650,6 +1675,23 @@ static int hdmi_audio_mute(struct device *dev, void *data,
 	return 0;
 }
 
+static int hdmi_audio_hook_plugged_cb(struct device *dev, void *data,
+				      hdmi_codec_plugged_cb fn,
+				      struct device *codec_dev)
+{
+	struct hdmi_context *hdata = dev_get_drvdata(dev);
+	struct hdmi_audio *audio = &hdata->audio;
+
+	mutex_lock(&audio->plug_mutex);
+	audio->plugged_cb = fn;
+	audio->codec_dev = codec_dev;
+	if (fn)
+		fn(codec_dev, audio->plugged);
+	mutex_unlock(&audio->plug_mutex);
+
+	return 0;
+}
+
 static int hdmi_audio_get_eld(struct device *dev, void *data, uint8_t *buf,
 			      size_t len)
 {
@@ -1668,6 +1710,7 @@ static const struct hdmi_codec_ops audio_codec_ops = {
 	.audio_shutdown = hdmi_audio_shutdown,
 	.mute_stream = hdmi_audio_mute,
 	.get_eld = hdmi_audio_get_eld,
+	.hook_plugged_cb = hdmi_audio_hook_plugged_cb,
 };
 
 static int hdmi_register_audio_device(struct hdmi_context *hdata)
@@ -2048,6 +2091,7 @@ static int hdmi_probe(struct platform_device *pdev)
 
 	pm_runtime_enable(dev);
 
+	mutex_init(&hdata->audio.plug_mutex);
 	audio_infoframe = &hdata->audio.infoframe;
 	hdmi_audio_infoframe_init(audio_infoframe);
 	audio_infoframe->coding_type = HDMI_AUDIO_CODING_TYPE_STREAM;
