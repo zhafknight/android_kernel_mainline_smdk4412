@@ -522,6 +522,10 @@
 	};
 };
 
+&g2d {
+	status = "okay";
+};
+
 &gpu {
 	mali-supply = <&buck4_reg>;
 	status = "okay";
