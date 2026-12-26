@@ -21,6 +21,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/rfkill.h>
 #include <linux/usb.h>
+#include <linux/usb/baseband-xmm6260.h>
 
 #define BASEBAND_XMM_INIT_DELAY		5000
 #define BASEBAND_XMM_BOOT_DELAY		2500
@@ -68,9 +69,71 @@ struct baseband_xmm_data {
 	unsigned int reset_delay_ms;
 	unsigned int boot_retries;
 	bool vbat_enabled;
-	bool powered; /* tracks usb bus state */
-	bool inited; /* tracks modem state */
+	bool powered;
+	bool inited;
+	bool link_suspended;
+	bool slave_wake_pending;
 };
+
+static struct baseband_xmm_data *xmm_link;
+
+void baseband_xmm_link_suspend(void)
+{
+	struct baseband_xmm_data *priv = READ_ONCE(xmm_link);
+
+	if (!priv || !priv->inited)
+		return;
+
+	gpiod_set_value_cansleep(priv->active_state_gpio, 0);
+	gpiod_set_value_cansleep(priv->pda_active_gpio, 0);
+	priv->link_suspended = true;
+}
+EXPORT_SYMBOL_GPL(baseband_xmm_link_suspend);
+
+/* Must run before the HSIC PHY is powered up */
+void baseband_xmm_link_prepare_resume(void)
+{
+	struct baseband_xmm_data *priv = READ_ONCE(xmm_link);
+
+	if (!priv || !priv->link_suspended)
+		return;
+
+	gpiod_set_value_cansleep(priv->pda_active_gpio, 1);
+
+	/* hostwake low means the modem already asked for the link */
+	if (!gpiod_get_value_cansleep(priv->ipc_ap_gpio))
+		return;
+
+	if (gpiod_get_value_cansleep(priv->ipc_cp_gpio)) {
+		gpiod_set_value_cansleep(priv->ipc_cp_gpio, 0);
+		usleep_range(10000, 11000);
+	}
+	WRITE_ONCE(priv->slave_wake_pending, true);
+	gpiod_set_value_cansleep(priv->ipc_cp_gpio, 1);
+}
+EXPORT_SYMBOL_GPL(baseband_xmm_link_prepare_resume);
+
+/* Tells the modem that the host controller is running again */
+void baseband_xmm_link_resume(void)
+{
+	struct baseband_xmm_data *priv = READ_ONCE(xmm_link);
+
+	if (!priv || !priv->link_suspended)
+		return;
+
+	gpiod_set_value_cansleep(priv->active_state_gpio, 1);
+	priv->link_suspended = false;
+}
+EXPORT_SYMBOL_GPL(baseband_xmm_link_resume);
+
+bool baseband_xmm_link_alive(void)
+{
+	struct baseband_xmm_data *priv = READ_ONCE(xmm_link);
+
+	return priv && priv->inited &&
+	       gpiod_get_value_cansleep(priv->phone_active_gpio) > 0;
+}
+EXPORT_SYMBOL_GPL(baseband_xmm_link_alive);
 
 static int baseband_xmm_usb_notifier_call(struct notifier_block *nb,
 					  unsigned long action, void *data)
@@ -103,6 +166,9 @@ static int baseband_xmm_usb_notifier_call(struct notifier_block *nb,
 static void baseband_xmm_reset(struct baseband_xmm_data *priv)
 {
 	int ret;
+
+	priv->link_suspended = false;
+	WRITE_ONCE(priv->slave_wake_pending, false);
 
 	if (!priv->vbat_enabled) {
 		ret = regulator_enable(priv->vbat_supply);
@@ -349,6 +415,11 @@ static irqreturn_t baseband_hostwake_interrupt(int irq, void *dev_id)
 	struct baseband_xmm_data *priv = dev_id;
 	int state = gpiod_get_value(priv->ipc_ap_gpio);
 
+	if (state && READ_ONCE(priv->slave_wake_pending)) {
+		WRITE_ONCE(priv->slave_wake_pending, false);
+		gpiod_set_value_cansleep(priv->ipc_cp_gpio, 0);
+	}
+
 	switch (priv->ap_state) {
 	case IPC_AP_WAKE_IRQ_READY:
 		if (!state) {
@@ -510,6 +581,8 @@ static int baseband_xmm_probe(struct platform_device *pdev)
 	priv->powered = false;
 	priv->boot_retries = 0;
 
+	WRITE_ONCE(xmm_link, priv);
+
 	return 0;
 }
 
@@ -517,6 +590,7 @@ static void baseband_xmm_remove(struct platform_device *pdev)
 {
 	struct baseband_xmm_data *priv = platform_get_drvdata(pdev);
 
+	WRITE_ONCE(xmm_link, NULL);
 	rfkill_unregister(priv->rfkill_dev);
 	rfkill_destroy(priv->rfkill_dev);
 
