@@ -23,10 +23,12 @@
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/of.h>
+#include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/slab.h>
 #include <linux/regulator/consumer.h>
 #include <linux/gpio/consumer.h>
+#include <linux/workqueue.h>
 #include <linux/unaligned.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-ioctl.h>
@@ -352,6 +354,17 @@ struct mxt_data {
 	bool atch_check;
 	bool atch_timer;
 	bool cal_good;
+
+	/* charger noise configuration: {type, offset, battery, charger} */
+	u8 *chg_cfg;
+	int chg_cfg_len;
+	bool charging;
+	bool chg_valid;
+	bool active;
+	bool chg_logged;
+	struct notifier_block psy_nb;
+	struct delayed_work chg_work;
+	struct delayed_work acq_work;
 
 	/* for fw update in bootloader */
 	struct completion bl_completion;
@@ -854,6 +867,85 @@ static void mxt_proc_t61_message(struct mxt_data *data, u8 *msg)
 		data->cal_good = true;
 		mxt_t61_timer(data, MXT_T61_CMD_START, 10000);
 	}
+}
+
+static void mxt_chg_apply(struct mxt_data *data, bool acq)
+{
+	struct device *dev = &data->client->dev;
+	int i;
+
+	for (i = 0; i + 3 < data->chg_cfg_len; i += 4) {
+		const u8 *e = &data->chg_cfg[i];
+		bool t7 = e[0] == MXT_GEN_POWER_T7 && e[1] <= 1 &&
+			  !data->charging;
+		struct mxt_object *obj;
+		u8 old = 0;
+
+		if (t7 != acq)
+			continue;
+
+		obj = mxt_get_object(data, e[0]);
+		if (!obj || e[1] >= mxt_obj_size(obj))
+			continue;
+
+		if (!data->chg_logged)
+			__mxt_read_reg(data->client,
+				       obj->start_address + e[1], 1, &old);
+
+		if (mxt_write_reg(data->client, obj->start_address + e[1],
+				  e[2 + data->charging]))
+			dev_warn(dev, "T%u[%u] write failed\n", e[0], e[1]);
+		else if (!data->chg_logged)
+			dev_info(dev, "T%u[%u]: %u -> %u\n", e[0], e[1], old,
+				 e[2 + data->charging]);
+	}
+}
+
+static void mxt_chg_work(struct work_struct *work)
+{
+	struct mxt_data *data = container_of(to_delayed_work(work),
+					     struct mxt_data, chg_work);
+	bool charging = power_supply_is_system_supplied() > 0;
+
+	if (!data->active || (data->chg_valid && charging == data->charging))
+		return;
+
+	cancel_delayed_work_sync(&data->acq_work);
+
+	data->charging = charging;
+	data->chg_valid = true;
+	dev_info(&data->client->dev, "%s mode\n",
+		 charging ? "charging" : "battery");
+
+	mxt_chg_apply(data, false);
+
+	if (!charging)
+		schedule_delayed_work(&data->acq_work, 3 * HZ);
+	else
+		data->chg_logged = true;
+}
+
+static void mxt_acq_work(struct work_struct *work)
+{
+	struct mxt_data *data = container_of(to_delayed_work(work),
+					     struct mxt_data, acq_work);
+
+	if (!data->active)
+		return;
+
+	mxt_chg_apply(data, true);
+	data->chg_logged = true;
+}
+
+static int mxt_psy_notify(struct notifier_block *nb, unsigned long event,
+			  void *ptr)
+{
+	struct mxt_data *data = container_of(nb, struct mxt_data, psy_nb);
+
+	if (data->active)
+		mod_delayed_work(system_wq, &data->chg_work, HZ / 5);
+
+	return NOTIFY_OK;
 }
 
 static void mxt_proc_t6_messages(struct mxt_data *data, u8 *msg)
@@ -3219,10 +3311,21 @@ static void mxt_start(struct mxt_data *data)
 		mxt_t6_command(data, MXT_COMMAND_CALIBRATE, 1, false);
 		break;
 	}
+
+	data->active = true;
+	if (data->chg_cfg) {
+		data->chg_valid = false;
+		mod_delayed_work(system_wq, &data->chg_work, 0);
+	}
 }
 
 static void mxt_stop(struct mxt_data *data)
 {
+	data->active = false;
+	if (data->chg_cfg) {
+		cancel_delayed_work_sync(&data->chg_work);
+		cancel_delayed_work_sync(&data->acq_work);
+	}
 	data->atch_check = false;
 	data->cal_good = false;
 
@@ -3396,6 +3499,23 @@ static int mxt_probe(struct i2c_client *client)
 	data->atch_cal = device_property_read_bool(&client->dev,
 					"atmel,anti-touch-calibration");
 
+	INIT_DELAYED_WORK(&data->chg_work, mxt_chg_work);
+	INIT_DELAYED_WORK(&data->acq_work, mxt_acq_work);
+	error = device_property_count_u8(&client->dev, "atmel,charger-config");
+	if (error > 0 && !(error % 4)) {
+		data->chg_cfg_len = error;
+		data->chg_cfg = devm_kmalloc(&client->dev, error, GFP_KERNEL);
+		if (!data->chg_cfg)
+			return -ENOMEM;
+		error = device_property_read_u8_array(&client->dev,
+				"atmel,charger-config", data->chg_cfg,
+				data->chg_cfg_len);
+		if (error)
+			return error;
+	} else if (error > 0) {
+		dev_warn(&client->dev, "invalid atmel,charger-config\n");
+	}
+
 	/*
 	 * VDDA is the analog voltage supply 2.57..3.47 V
 	 * VDD  is the digital voltage supply 1.71..3.47 V
@@ -3481,6 +3601,14 @@ static int mxt_probe(struct i2c_client *client)
 	if (error)
 		goto err_disable_regulators;
 
+	if (data->chg_cfg) {
+		data->psy_nb.notifier_call = mxt_psy_notify;
+		error = power_supply_reg_notifier(&data->psy_nb);
+		if (error)
+			dev_warn(&client->dev,
+				 "charger notifier failed: %d\n", error);
+	}
+
 	return 0;
 
 err_disable_regulators:
@@ -3493,6 +3621,12 @@ static void mxt_remove(struct i2c_client *client)
 {
 	struct mxt_data *data = i2c_get_clientdata(client);
 
+	if (data->chg_cfg) {
+		power_supply_unreg_notifier(&data->psy_nb);
+		data->active = false;
+		cancel_delayed_work_sync(&data->chg_work);
+		cancel_delayed_work_sync(&data->acq_work);
+	}
 	disable_irq(data->irq);
 	mxt_free_input_device(data);
 	mxt_free_object_table(data);
