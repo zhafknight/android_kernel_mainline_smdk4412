@@ -177,6 +177,7 @@
 	battery_cell: battery-cell {
 		compatible = "simple-battery";
 		device-chemistry = "lithium-ion";
+		charge-full-design-microamp-hours = <7000000>;
 		constant-charge-current-max-microamp = <2200000>;
 		precharge-current-microamp = <250000>;
 		charge-term-current-microamp = <250000>;
@@ -216,8 +217,13 @@
 			pinctrl-names = "default";
 			interrupt-parent = <&gpx2>;
 			interrupts = <3 IRQ_TYPE_LEVEL_LOW>;
+			wakeup-source;
+			power-supplies = <&power_supply>;
+			monitored-battery = <&battery_cell>;
 			maxim,rsns-microohm = <10000>;
+			maxim,cold-temp = <0>;
 			maxim,over-heat-temp = <600>;
+			maxim,dead-volt = <3400>;
 			maxim,over-volt = <4300>;
 		};
 	};
