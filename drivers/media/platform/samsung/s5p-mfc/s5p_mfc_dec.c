@@ -696,6 +696,12 @@ static int vidioc_dqbuf(struct file *file, void *priv, struct v4l2_buffer *buf)
 		if (ctx->state == MFCINST_FINISHED &&
 		    (ctx->dst_bufs[buf->index].flags & MFC_BUF_FLAG_EOS))
 			v4l2_event_queue_fh(&ctx->fh, &ev);
+		/* Decoding was restarted before the end marker got dequeued */
+		if (ctx->state == MFCINST_RUNNING &&
+		    (buf->flags & V4L2_BUF_FLAG_LAST)) {
+			buf->flags &= ~V4L2_BUF_FLAG_LAST;
+			vb2_clear_last_buffer_dequeued(&ctx->vq_dst);
+		}
 		return 0;
 	default:
 		return -EINVAL;
@@ -864,6 +870,21 @@ static int vidioc_g_selection(struct file *file, void *priv,
 	return 0;
 }
 
+static int vidioc_try_decoder_cmd(struct file *file, void *priv,
+				  struct v4l2_decoder_cmd *cmd)
+{
+	switch (cmd->cmd) {
+	case V4L2_DEC_CMD_STOP:
+	case V4L2_DEC_CMD_START:
+		if (cmd->flags != 0)
+			return -EINVAL;
+		break;
+	default:
+		return -EINVAL;
+	}
+	return 0;
+}
+
 static int vidioc_decoder_cmd(struct file *file, void *priv,
 			      struct v4l2_decoder_cmd *cmd)
 {
@@ -898,6 +919,20 @@ static int vidioc_decoder_cmd(struct file *file, void *priv,
 				buf->flags |= MFC_BUF_FLAG_EOS;
 			spin_unlock_irqrestore(&dev->irqlock, flags);
 		}
+		break;
+	case V4L2_DEC_CMD_START:
+		if (cmd->flags != 0)
+			return -EINVAL;
+		spin_lock_irqsave(&dev->irqlock, flags);
+		if (ctx->state == MFCINST_FINISHED ||
+		    ctx->state == MFCINST_FINISHING) {
+			ctx->state = MFCINST_RUNNING;
+			vb2_clear_last_buffer_dequeued(&ctx->vq_dst);
+			if (s5p_mfc_ctx_ready(ctx))
+				set_work_bit_irqsave(ctx);
+		}
+		spin_unlock_irqrestore(&dev->irqlock, flags);
+		s5p_mfc_hw_call(dev->mfc_ops, try_run, dev);
 		break;
 	default:
 		return -EINVAL;
@@ -938,6 +973,7 @@ static const struct v4l2_ioctl_ops s5p_mfc_dec_ioctl_ops = {
 	.vidioc_streamon = vidioc_streamon,
 	.vidioc_streamoff = vidioc_streamoff,
 	.vidioc_g_selection = vidioc_g_selection,
+	.vidioc_try_decoder_cmd = vidioc_try_decoder_cmd,
 	.vidioc_decoder_cmd = vidioc_decoder_cmd,
 	.vidioc_subscribe_event = vidioc_subscribe_event,
 	.vidioc_unsubscribe_event = v4l2_event_unsubscribe,
@@ -1125,8 +1161,10 @@ static int s5p_mfc_start_streaming(struct vb2_queue *q, unsigned int count)
 
 	v4l2_ctrl_handler_setup(&ctx->ctrl_handler);
 	if (ctx->state == MFCINST_FINISHING ||
-		ctx->state == MFCINST_FINISHED)
+		ctx->state == MFCINST_FINISHED) {
 		ctx->state = MFCINST_RUNNING;
+		vb2_clear_last_buffer_dequeued(&ctx->vq_dst);
+	}
 	/* If context is ready then dev = work->data;schedule it to run */
 	if (s5p_mfc_ctx_ready(ctx))
 		set_work_bit_irqsave(ctx);
@@ -1171,6 +1209,8 @@ static void s5p_mfc_stop_streaming(struct vb2_queue *q)
 		s5p_mfc_cleanup_queue(&ctx->src_queue, &ctx->vq_src);
 		INIT_LIST_HEAD(&ctx->src_queue);
 		ctx->src_queue_cnt = 0;
+		ctx->consumed_stream = 0;
+		ctx->after_packed_pb = 0;
 	}
 	if (aborted)
 		ctx->state = MFCINST_RUNNING;

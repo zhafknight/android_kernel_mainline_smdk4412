@@ -315,7 +315,8 @@ static void s5p_mfc_handle_frame_all_extracted(struct s5p_mfc_ctx *ctx)
 			dst_buf->b->field = V4L2_FIELD_NONE;
 		else
 			dst_buf->b->field = V4L2_FIELD_INTERLACED;
-		dst_buf->b->flags |= V4L2_BUF_FLAG_LAST;
+		if (list_empty(&ctx->dst_queue))
+			dst_buf->b->flags |= V4L2_BUF_FLAG_LAST;
 
 		ctx->dec_dst_flag &= ~(1 << dst_buf->b->vb2_buf.index);
 		vb2_buffer_done(&dst_buf->b->vb2_buf, VB2_BUF_STATE_DONE);
@@ -535,7 +536,8 @@ static void s5p_mfc_handle_frame(struct s5p_mfc_ctx *ctx,
 			v4l2_event_queue_fh(&ctx->fh, &ev_src_ch);
 
 			goto leave_handle_frame;
-		} else {
+		} else if (IS_MFCV6_PLUS(dev) ||
+			   ctx->state == MFCINST_FINISHING) {
 			s5p_mfc_handle_frame_all_extracted(ctx);
 		}
 	}
