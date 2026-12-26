@@ -51,6 +51,8 @@
 
 #define BRCMF_DEFAULT_RXGLOM_SIZE	32  /* max rx frames in glom chain */
 
+#define BRCMF_RX_WAKE_MS		500
+
 struct brcmf_sdiod_freezer {
 	atomic_t freezing;
 	atomic_t thread_count;
@@ -72,6 +74,12 @@ static irqreturn_t brcmf_sdiod_oob_irqhandler(int irq, void *dev_id)
 	if (sdiodev->irq_en) {
 		disable_irq_nosync(irq);
 		sdiodev->irq_en = false;
+	}
+
+	/* nobody serves the chip while frozen: abort or leave suspend */
+	if (brcmf_sdiod_freezing(sdiodev)) {
+		pm_wakeup_event(&sdiodev->func1->dev, BRCMF_RX_WAKE_MS);
+		pm_wakeup_hard_event(&sdiodev->func1->dev);
 	}
 
 	brcmf_sdio_isr(sdiodev->bus, true);
@@ -116,6 +124,7 @@ int brcmf_sdiod_intr_register(struct brcmf_sdio_dev *sdiodev)
 			return ret;
 		}
 		sdiodev->oob_irq_requested = true;
+		device_init_wakeup(&sdiodev->func1->dev, true);
 
 		ret = enable_irq_wake(pdata->oob_irq_nr);
 		if (ret != 0) {
