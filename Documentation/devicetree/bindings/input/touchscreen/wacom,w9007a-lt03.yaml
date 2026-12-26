@@ -40,6 +40,11 @@ properties:
     description:
       Optional GPIO specifier for the touchscreen's flash-mode pin.
 
+  pen-detect-gpios:
+    maxItems: 1
+    description:
+      Optional GPIO specifier for the touchscreen's pen-detect pin.
+
   pen-inserted-gpios:
     maxItems: 1
     description:

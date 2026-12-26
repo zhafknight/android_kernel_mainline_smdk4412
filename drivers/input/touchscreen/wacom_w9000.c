@@ -26,6 +26,8 @@
 #define CMD_QUERY		0x2a
 
 #define WACOM_INSERT_DEBOUNCE_MS	50
+#define WACOM_RELEASE_DELAY_MS		100
+#define WACOM_RELEASE_RETRIES		3
 #define WACOM_WAKE_MS			1000
 
 struct wacom_w9000_variant {
@@ -50,6 +52,7 @@ struct wacom_w9000_data {
 
 	struct gpio_desc *flash_mode_gpio;
 	struct gpio_desc *pen_inserted_gpio;
+	struct gpio_desc *pen_detect_gpio;
 	struct gpio_desc *reset_gpio;
 	struct gpio_desc *sleep_gpio;
 
@@ -57,7 +60,10 @@ struct wacom_w9000_data {
 	unsigned int pen_insert_irq;
 
 	struct mutex power_lock;	/* power and pen insert state */
+	struct mutex event_lock;	/* pen event state */
 	struct delayed_work insert_work;
+	struct delayed_work release_work;
+	int release_retries;
 
 	bool opened;
 	bool suspended;
@@ -143,6 +149,50 @@ retry:
 	return 0;
 }
 
+static void wacom_w9000_lift_pen(struct wacom_w9000_data *wacom_data)
+{
+	input_report_abs(wacom_data->input_dev, ABS_PRESSURE, 0);
+	input_report_key(wacom_data->input_dev, BTN_STYLUS, 0);
+	input_report_key(wacom_data->input_dev, BTN_TOUCH, 0);
+	input_sync(wacom_data->input_dev);
+}
+
+static void wacom_w9000_release_pen(struct wacom_w9000_data *wacom_data)
+{
+	if (!wacom_data->pen_proximity)
+		return;
+
+	wacom_w9000_lift_pen(wacom_data);
+	input_report_abs(wacom_data->input_dev, ABS_DISTANCE, 0);
+	input_report_key(wacom_data->input_dev, BTN_TOOL_PEN, 0);
+	input_report_key(wacom_data->input_dev, BTN_TOOL_RUBBER, 0);
+	input_sync(wacom_data->input_dev);
+
+	wacom_data->pen_proximity = false;
+}
+
+static void wacom_w9000_release_work(struct work_struct *work)
+{
+	struct wacom_w9000_data *wacom_data =
+		container_of(work, struct wacom_w9000_data, release_work.work);
+
+	guard(mutex)(&wacom_data->event_lock);
+
+	/* a new pen event cleared the pending release */
+	if (!wacom_data->release_retries)
+		return;
+
+	if (--wacom_data->release_retries &&
+	    gpiod_get_value_cansleep(wacom_data->pen_detect_gpio) > 0) {
+		schedule_delayed_work(&wacom_data->release_work,
+				      msecs_to_jiffies(WACOM_RELEASE_DELAY_MS));
+		return;
+	}
+
+	wacom_data->release_retries = 0;
+	wacom_w9000_release_pen(wacom_data);
+}
+
 static int wacom_w9000_power_on(struct wacom_w9000_data *wacom_data)
 {
 	int error;
@@ -172,6 +222,13 @@ static void wacom_w9000_power_off(struct wacom_w9000_data *wacom_data)
 		return;
 
 	disable_irq(wacom_data->irq);
+	cancel_delayed_work_sync(&wacom_data->release_work);
+
+	scoped_guard(mutex, &wacom_data->event_lock) {
+		wacom_data->release_retries = 0;
+		wacom_w9000_release_pen(wacom_data);
+	}
+
 	gpiod_set_value_cansleep(wacom_data->sleep_gpio, 1);
 	gpiod_set_value_cansleep(wacom_data->reset_gpio, 1);
 	regulator_disable(wacom_data->regulator);
@@ -241,7 +298,10 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 
 	dev_dbg(dev, "data: %*ph", MSG_COORD_NUM_MAX, data);
 
+	guard(mutex)(&wacom_data->event_lock);
+
 	if (data[0] & BIT(7)) {
+		wacom_data->release_retries = 0;
 		wacom_data->pen_proximity = true;
 
 		touch = !!(data[0] & BIT(4));
@@ -264,16 +324,16 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 		input_report_key(wacom_data->input_dev, BTN_TOOL_PEN, !rubber);
 		input_report_key(wacom_data->input_dev, BTN_TOOL_RUBBER, rubber);
 		input_sync(wacom_data->input_dev);
-	} else if (wacom_data->pen_proximity) {
-		input_report_abs(wacom_data->input_dev, ABS_PRESSURE, 0);
-		input_report_abs(wacom_data->input_dev, ABS_DISTANCE, 0);
-		input_report_key(wacom_data->input_dev, BTN_STYLUS, 0);
-		input_report_key(wacom_data->input_dev, BTN_TOUCH, 0);
-		input_report_key(wacom_data->input_dev, BTN_TOOL_PEN, 0);
-		input_report_key(wacom_data->input_dev, BTN_TOOL_RUBBER, 0);
-		input_sync(wacom_data->input_dev);
+	} else if (wacom_data->pen_proximity && !wacom_data->release_retries) {
+		wacom_w9000_lift_pen(wacom_data);
 
-		wacom_data->pen_proximity = false;
+		if (wacom_data->pen_detect_gpio) {
+			wacom_data->release_retries = WACOM_RELEASE_RETRIES;
+			mod_delayed_work(system_percpu_wq, &wacom_data->release_work,
+					 msecs_to_jiffies(WACOM_RELEASE_DELAY_MS));
+		} else {
+			wacom_w9000_release_pen(wacom_data);
+		}
 	}
 }
 
@@ -360,8 +420,13 @@ static int wacom_w9000_probe(struct i2c_client *client)
 
 	wacom_data->client = client;
 	INIT_DELAYED_WORK(&wacom_data->insert_work, wacom_w9000_insert_work);
+	INIT_DELAYED_WORK(&wacom_data->release_work, wacom_w9000_release_work);
 
 	error = devm_mutex_init(dev, &wacom_data->power_lock);
+	if (error)
+		return error;
+
+	error = devm_mutex_init(dev, &wacom_data->event_lock);
 	if (error)
 		return error;
 
@@ -389,6 +454,11 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	if (IS_ERR(wacom_data->pen_inserted_gpio))
 		return dev_err_probe(dev, PTR_ERR(wacom_data->pen_inserted_gpio),
 				     "Failed to get pen-insert gpio\n");
+
+	wacom_data->pen_detect_gpio = devm_gpiod_get_optional(dev, "pen-detect", GPIOD_IN);
+	if (IS_ERR(wacom_data->pen_detect_gpio))
+		return dev_err_probe(dev, PTR_ERR(wacom_data->pen_detect_gpio),
+				     "Failed to get pen-detect gpio\n");
 
 	wacom_data->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(wacom_data->reset_gpio))
