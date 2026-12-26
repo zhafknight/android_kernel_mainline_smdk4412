@@ -183,6 +183,23 @@
 		clock-names = "ext_clock";
 	};
 
+	conn_30pin: connector-30pin {
+		compatible = "samsung,30pin-connector";
+		pinctrl-names = "default";
+		pinctrl-0 = <&conn_30pin_int &accessory_en>;
+		accessory-gpios = <&gpx0 4 GPIO_ACTIVE_LOW>;
+		dock-gpios = <&gpx1 3 GPIO_ACTIVE_LOW>;
+		vbus-en-gpios = <&gpl2 6 GPIO_ACTIVE_HIGH>;
+		vbus-ok-gpios = <&gpx3 5 GPIO_ACTIVE_HIGH>;
+		io-channels = <&stmpe_adc 2>;
+		wakeup-source;
+
+		usb_conn: connector {
+			compatible = "samsung,usb-connector-30pin";
+			label = "30-pin";
+		};
+	};
+
 	battery_cell: battery-cell {
 		compatible = "simple-battery";
 		device-chemistry = "lithium-ion";
@@ -279,7 +296,7 @@
 			st,ref-sel = <0>;
 			st,sample-time = <3>;
 
-			adc {
+			stmpe_adc: adc {
 				compatible = "st,stmpe-adc";
 				#io-channel-cells = <1>;
 				st,norequest-mask = <0x2f>;
@@ -560,6 +577,7 @@
 };
 
 &exynos_usbphy {
+	samsung,usb-connector = <&usb_conn>;
 	status = "okay";
 };
 
@@ -1247,6 +1265,13 @@
 	status = "okay";
 };
 
+&ohci {
+	phys = <&exynos_usbphy 1>;
+	phy-names = "host";
+	extcon = <&conn_30pin>;
+	status = "okay";
+};
+
 &pinctrl_0 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&sleep0>;
@@ -1422,6 +1447,18 @@
 		samsung,pins = "gpm0-6";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
 		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+	};
+
+	conn_30pin_int: conn-30pin-int-pins {
+		samsung,pins = "gpx0-4", "gpx1-3", "gpx3-5";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	accessory_en: accessory-en-pins {
+		samsung,pins = "gpl2-6";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
 	};
 
 	hdmi_hpd: hdmi-hpd-pins {
