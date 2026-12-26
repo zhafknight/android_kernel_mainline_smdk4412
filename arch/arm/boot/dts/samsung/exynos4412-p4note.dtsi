@@ -476,7 +476,7 @@
 			sound-dai = <&i2s0 0>;
 		};
 		codec {
-			sound-dai = <&wm1811>;
+			sound-dai = <&wm1811>, <&hdmi>;
 		};
 	};
 
