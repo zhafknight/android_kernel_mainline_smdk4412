@@ -885,6 +885,7 @@ static int hdmi_get_modes(struct drm_connector *connector)
 	struct hdmi_context *hdata = connector_to_hdmi(connector);
 	const struct drm_display_info *info = &connector->display_info;
 	const struct drm_edid *drm_edid;
+	struct drm_display_mode *mode;
 	int ret;
 
 	if (!hdata->ddc_adpt)
@@ -913,7 +914,14 @@ static int hdmi_get_modes(struct drm_connector *connector)
 	return ret;
 
 no_edid:
-	return drm_add_modes_noedid(connector, 640, 480);
+	/* 640x480 has no PHY setting here, 720p60 is mandatory for HDTVs */
+	mode = drm_display_mode_from_cea_vic(connector->dev, 4);
+	if (!mode)
+		return 0;
+
+	mode->type |= DRM_MODE_TYPE_PREFERRED;
+	drm_mode_probed_add(connector, mode);
+	return 1;
 }
 
 static int hdmi_find_phy_conf(struct hdmi_context *hdata, u32 pixel_clock)
