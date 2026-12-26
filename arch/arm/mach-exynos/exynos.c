@@ -100,7 +100,8 @@ static int __init exynos_fdt_check_sec_lpm(unsigned long node, const char *uname
 	u32 inform2;
 	int len;
 
-	if (!of_flat_dt_is_compatible(node, "samsung,exynos4210-pmu"))
+	if (!of_flat_dt_is_compatible(node, "samsung,exynos4210-pmu") &&
+	    !of_flat_dt_is_compatible(node, "samsung,exynos4412-pmu"))
 		return 0;
 
 	if (!of_get_flat_dt_prop(node, "samsung,sec-reboot-lk2nd", NULL) &&
