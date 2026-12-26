@@ -43,6 +43,75 @@ static char *mfc_mem_size;
 module_param_named(mem, mfc_mem_size, charp, 0644);
 MODULE_PARM_DESC(mem, "Preallocated memory size for the firmware and context buffers");
 
+static struct s5p_mfc_dev *mfc_dump_dev;
+
+static int mfc_state_get(char *buf, const struct kernel_param *kp)
+{
+	struct s5p_mfc_dev *dev = mfc_dump_dev;
+	unsigned long flags;
+	int i, j, n = 0;
+
+	if (!dev)
+		return sysfs_emit(buf, "no device\n");
+	spin_lock_irqsave(&dev->irqlock, flags);
+	n += sysfs_emit_at(buf, n, "hw_lock=%lx curr_ctx=%d work=%lx fw=%pad base=%pad,%pad\n",
+			   dev->hw_lock, dev->curr_ctx, dev->ctx_work_bits,
+			   &dev->fw_buf.dma, &dev->dma_base[0], &dev->dma_base[1]);
+	for (i = 0; i < MFC_NUM_CONTEXTS; i++) {
+		struct s5p_mfc_ctx *ctx = dev->ctx[i];
+
+		if (!ctx)
+			continue;
+		n += sysfs_emit_at(buf, n,
+			"ctx%d state=%d src=%u dst=%u pb=%d flush=%d dstflag=%lx int=%d/%d\n",
+			i, ctx->state, ctx->src_queue_cnt, ctx->dst_queue_cnt,
+			ctx->pb_count, ctx->dpb_flush_flag, ctx->dec_dst_flag,
+			ctx->int_cond, ctx->int_type);
+		n += sysfs_emit_at(buf, n,
+			" bank1=%pad+%zx bank2=%pad+%zx ctx=%pad+%zx shm=%pad dsc=%pad cpb=%zx\n",
+			&ctx->bank1.dma, ctx->bank1.size, &ctx->bank2.dma,
+			ctx->bank2.size, &ctx->ctx.dma, ctx->ctx.size,
+			&ctx->shm.dma, &ctx->dsc.dma, (size_t)ctx->dec_src_buf_size);
+		for (j = 0; j < MFC_MAX_BUFFERS; j++) {
+			if (ctx->src_bufs[j].b)
+				n += sysfs_emit_at(buf, n, " src%d=%zx/%lx", j,
+					ctx->src_bufs[j].cookie.stream,
+					vb2_plane_size(&ctx->src_bufs[j].b->vb2_buf, 0));
+		}
+		n += sysfs_emit_at(buf, n, "\n");
+		for (j = 0; j < MFC_MAX_BUFFERS; j++) {
+			if (ctx->dst_bufs[j].b)
+				n += sysfs_emit_at(buf, n, " dst%d=%zx,%zx", j,
+					ctx->dst_bufs[j].cookie.raw.luma,
+					ctx->dst_bufs[j].cookie.raw.chroma);
+		}
+		n += sysfs_emit_at(buf, n, "\n");
+	}
+	spin_unlock_irqrestore(&dev->irqlock, flags);
+	return n;
+}
+
+static const struct kernel_param_ops mfc_state_ops = {
+	.get = mfc_state_get,
+};
+module_param_cb(state, &mfc_state_ops, NULL, 0444);
+
+static char mfc_fault_buf[PAGE_SIZE] __aligned(PAGE_SIZE);
+
+static int s5p_mfc_iommu_fault(struct iommu_domain *domain,
+			       struct device *dev, unsigned long iova,
+			       int flags, void *token)
+{
+	char *p, *line;
+
+	mfc_state_get(mfc_fault_buf, NULL);
+	dev_err(dev, "iommu fault at %#lx flags %#x\n", iova, flags);
+	p = mfc_fault_buf;
+	while ((line = strsep(&p, "\n")) && *line)
+		dev_err(dev, "%s\n", line);
+	return -ENOSYS;
+}
+
 /* Helper functions for interrupt processing */
 
 /* Remove from hw execution round robin */
@@ -1416,6 +1485,13 @@ static int s5p_mfc_probe(struct platform_device *pdev)
 	dev->vfd_enc	= vfd;
 	video_set_drvdata(vfd, dev);
 	platform_set_drvdata(pdev, dev);
+	mfc_dump_dev = dev;
+	if (exynos_is_iommu_available(&pdev->dev)) {
+		struct iommu_domain *dom = iommu_get_domain_for_dev(&pdev->dev);
+
+		if (dom)
+			iommu_set_fault_handler(dom, s5p_mfc_iommu_fault, dev);
+	}
 
 	/* Initialize HW ops and commands based on MFC version */
 	s5p_mfc_init_hw_ops(dev);
@@ -1470,6 +1546,7 @@ static void s5p_mfc_remove(struct platform_device *pdev)
 	int i;
 
 	v4l2_info(&dev->v4l2_dev, "Removing %s\n", pdev->name);
+	mfc_dump_dev = NULL;
 
 	/*
 	 * Clear ctx dev pointer to avoid races between s5p_mfc_remove()
