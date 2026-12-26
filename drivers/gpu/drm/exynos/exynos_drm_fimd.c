@@ -40,6 +40,7 @@
  */
 
 #define MIN_FB_WIDTH_FOR_16WORD_BURST 128
+#define VIDCON1_VCLK_RUN_VDEN_DIS	(0x3 << 9)
 
 /* position control register for hardware window 0, 2 ~ 4.*/
 #define VIDOSD_A(win)		(VIDOSD_BASE + 0x00 + (win) * 16)
@@ -514,7 +515,9 @@ static void fimd_commit(struct exynos_drm_crtc *crtc)
 		u32 vidcon1;
 
 		/* setup polarity values */
-		vidcon1 = ctx->vidcon1;
+		/* a held pixel clock never restarts if the DMA stalls */
+		vidcon1 = ctx->vidcon1 & ~VIDCON1_VCLK_MASK;
+		vidcon1 |= VIDCON1_VCLK_RUN_VDEN_DIS;
 		if (mode->flags & DRM_MODE_FLAG_NVSYNC)
 			vidcon1 |= VIDCON1_INV_VSYNC;
 		if (mode->flags & DRM_MODE_FLAG_NHSYNC)
