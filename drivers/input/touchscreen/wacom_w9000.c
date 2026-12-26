@@ -13,6 +13,7 @@
 #include <linux/i2c.h>
 #include <linux/input.h>
 #include <linux/input/touchscreen.h>
+#include <linux/ktime.h>
 #include <linux/mutex.h>
 #include <linux/pm_wakeup.h>
 #include <linux/unaligned.h>
@@ -24,6 +25,18 @@
 
 /* Commands */
 #define CMD_QUERY		0x2a
+
+/* S-Pen side-button gestures */
+#define KEY_PEN_DTU		0x2f1
+#define KEY_PEN_UTD		0x2f2
+#define KEY_PEN_RTL		0x2f3
+#define KEY_PEN_LTR		0x2f4
+#define KEY_PEN_LP		0x2f5
+#define KEY_PEN_SP		0x2f6
+#define WACOM_GESTURE_MIN_DIST	3000
+#define WACOM_GESTURE_SP_MS	200
+#define WACOM_GESTURE_DOUBLE_MS	200
+#define WACOM_GESTURE_LP_MS	1000
 
 #define WACOM_INSERT_DEBOUNCE_MS	50
 #define WACOM_RELEASE_DELAY_MS		100
@@ -70,6 +83,13 @@ struct wacom_w9000_data {
 	bool powered;
 	bool pen_inserted;
 	bool pen_proximity;
+
+	bool side_pressed;
+	u32 enabled_gestures;
+	int gesture_start_x;
+	int gesture_start_y;
+	ktime_t gesture_start_time;
+	ktime_t gesture_end_time;
 };
 
 static int wacom_w9000_read(struct i2c_client *client, u8 command, int len, char *data)
@@ -155,6 +175,8 @@ static void wacom_w9000_lift_pen(struct wacom_w9000_data *wacom_data)
 	input_report_key(wacom_data->input_dev, BTN_STYLUS, 0);
 	input_report_key(wacom_data->input_dev, BTN_TOUCH, 0);
 	input_sync(wacom_data->input_dev);
+
+	wacom_data->side_pressed = false;
 }
 
 static void wacom_w9000_release_pen(struct wacom_w9000_data *wacom_data)
@@ -278,6 +300,72 @@ static void wacom_w9000_insert_work(struct work_struct *work)
 	wacom_w9000_update_power(wacom_data);
 }
 
+static void wacom_w9000_handle_gesture(struct wacom_w9000_data *wacom_data,
+				       int x, int y, ktime_t end)
+{
+	int dx = x - wacom_data->gesture_start_x;
+	int dy = y - wacom_data->gesture_start_y;
+	s64 dt = ktime_ms_delta(end, wacom_data->gesture_start_time);
+	s64 gap = ktime_ms_delta(wacom_data->gesture_start_time,
+				 wacom_data->gesture_end_time);
+	int key = -1;
+
+	wacom_data->gesture_end_time = end;
+
+	if (abs(dy) > abs(dx)) {
+		if (abs(dy) > WACOM_GESTURE_MIN_DIST)
+			key = dy < 0 ? KEY_PEN_DTU : KEY_PEN_UTD;
+	} else if (abs(dx) > WACOM_GESTURE_MIN_DIST) {
+		key = dx < 0 ? KEY_PEN_RTL : KEY_PEN_LTR;
+	} else if (dt >= WACOM_GESTURE_LP_MS) {
+		key = KEY_PEN_LP;
+	} else if (dt >= WACOM_GESTURE_SP_MS) {
+		key = KEY_PEN_SP;
+	} else if (gap <= WACOM_GESTURE_DOUBLE_MS) {
+		key = KEY_BACK;
+	}
+
+	if (key == KEY_BACK ||
+	    (key >= KEY_PEN_DTU &&
+	     (wacom_data->enabled_gestures & BIT(key - KEY_PEN_DTU)))) {
+		input_report_key(wacom_data->input_dev, key, 1);
+		input_sync(wacom_data->input_dev);
+		input_report_key(wacom_data->input_dev, key, 0);
+		input_sync(wacom_data->input_dev);
+	}
+}
+
+static ssize_t epen_gestures_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	struct wacom_w9000_data *wacom_data = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", wacom_data->enabled_gestures);
+}
+
+static ssize_t epen_gestures_store(struct device *dev,
+				   struct device_attribute *attr,
+				   const char *buf, size_t count)
+{
+	struct wacom_w9000_data *wacom_data = dev_get_drvdata(dev);
+	u32 val;
+	int ret;
+
+	ret = kstrtou32(buf, 0, &val);
+	if (ret)
+		return ret;
+
+	wacom_data->enabled_gestures = val;
+	return count;
+}
+static DEVICE_ATTR_RW(epen_gestures);
+
+static struct attribute *wacom_w9000_attrs[] = {
+	&dev_attr_epen_gestures.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(wacom_w9000);
+
 static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 {
 	struct i2c_client *client = wacom_data->client;
@@ -324,6 +412,15 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 		input_report_key(wacom_data->input_dev, BTN_TOOL_PEN, !rubber);
 		input_report_key(wacom_data->input_dev, BTN_TOOL_RUBBER, rubber);
 		input_sync(wacom_data->input_dev);
+
+		if (side_button && !wacom_data->side_pressed) {
+			wacom_data->gesture_start_x = x;
+			wacom_data->gesture_start_y = y;
+			wacom_data->gesture_start_time = ktime_get();
+		} else if (!side_button && wacom_data->side_pressed) {
+			wacom_w9000_handle_gesture(wacom_data, x, y, ktime_get());
+		}
+		wacom_data->side_pressed = side_button;
 	} else if (wacom_data->pen_proximity && !wacom_data->release_retries) {
 		wacom_w9000_lift_pen(wacom_data);
 
@@ -506,6 +603,13 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	input_set_capability(input_dev, EV_KEY, BTN_TOOL_PEN);
 	input_set_capability(input_dev, EV_KEY, BTN_TOOL_RUBBER);
 	input_set_capability(input_dev, EV_KEY, BTN_STYLUS);
+	input_set_capability(input_dev, EV_KEY, KEY_PEN_DTU);
+	input_set_capability(input_dev, EV_KEY, KEY_PEN_UTD);
+	input_set_capability(input_dev, EV_KEY, KEY_PEN_RTL);
+	input_set_capability(input_dev, EV_KEY, KEY_PEN_LTR);
+	input_set_capability(input_dev, EV_KEY, KEY_PEN_LP);
+	input_set_capability(input_dev, EV_KEY, KEY_PEN_SP);
+	input_set_capability(input_dev, EV_KEY, KEY_BACK);
 
 	input_set_abs_params(input_dev, ABS_X, wacom_data->variant->min_x,
 			     wacom_data->prop.max_x, 4, 0);
@@ -656,6 +760,7 @@ static struct i2c_driver wacom_w9000_driver = {
 		.name	= "wacom_w9000",
 		.of_match_table = wacom_w9000_of_match,
 		.pm	= pm_sleep_ptr(&wacom_w9000_pm),
+		.dev_groups = wacom_w9000_groups,
 	},
 	.probe		= wacom_w9000_probe,
 	.id_table	= wacom_w9000_id,
