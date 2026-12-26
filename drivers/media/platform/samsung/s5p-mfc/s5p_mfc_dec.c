@@ -8,6 +8,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/module.h>
@@ -600,8 +601,14 @@ static int vidioc_reqbufs(struct file *file, void *priv,
 	struct s5p_mfc_dev *dev = video_drvdata(file);
 	struct s5p_mfc_ctx *ctx = file_to_ctx(file);
 
-	if (reqbufs->memory != V4L2_MEMORY_MMAP) {
-		mfc_debug(2, "Only V4L2_MEMORY_MMAP is supported\n");
+	if (reqbufs->memory != V4L2_MEMORY_MMAP &&
+	    reqbufs->memory != V4L2_MEMORY_DMABUF) {
+		mfc_debug(2, "Only V4L2_MEMORY_MMAP and V4L2_MEMORY_DMABUF are supported\n");
+		return -EINVAL;
+	}
+	if (reqbufs->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
+	    reqbufs->memory != V4L2_MEMORY_MMAP) {
+		mfc_debug(2, "CAPTURE supports V4L2_MEMORY_MMAP only\n");
 		return -EINVAL;
 	}
 
@@ -623,8 +630,10 @@ static int vidioc_querybuf(struct file *file, void *priv,
 	int ret;
 	int i;
 
-	if (buf->memory != V4L2_MEMORY_MMAP) {
-		mfc_err("Only mmapped buffers can be used\n");
+	if (buf->memory != V4L2_MEMORY_MMAP &&
+	    buf->memory != V4L2_MEMORY_USERPTR &&
+	    buf->memory != V4L2_MEMORY_DMABUF) {
+		mfc_err("Unsupported memory type %d\n", buf->memory);
 		return -EINVAL;
 	}
 	mfc_debug(2, "State: %d, buf->type: %d\n", ctx->state, buf->type);
@@ -634,8 +643,10 @@ static int vidioc_querybuf(struct file *file, void *priv,
 	} else if (ctx->state == MFCINST_RUNNING &&
 			buf->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		ret = vb2_querybuf(&ctx->vq_dst, buf);
-		for (i = 0; i < buf->length; i++)
-			buf->m.planes[i].m.mem_offset += DST_QUEUE_OFF_BASE;
+		if (!ret && buf->memory == V4L2_MEMORY_MMAP) {
+			for (i = 0; i < buf->length; i++)
+				buf->m.planes[i].m.mem_offset += DST_QUEUE_OFF_BASE;
+		}
 	} else {
 		mfc_err("vidioc_querybuf called in an inappropriate state\n");
 		ret = -EINVAL;
@@ -1043,24 +1054,66 @@ static int s5p_mfc_buf_init(struct vb2_buffer *vb)
 					vb2_dma_contig_plane_dma_addr(vb, 2);
 		ctx->dst_bufs_cnt++;
 	} else if (vq->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
-		if (IS_ERR_OR_NULL(ERR_PTR(
-					vb2_dma_contig_plane_dma_addr(vb, 0)))) {
-			mfc_err("Plane memory not allocated\n");
-			return -EINVAL;
-		}
-		if (vb2_plane_size(vb, 0) < ctx->dec_src_buf_size) {
-			mfc_err("Plane buffer (OUTPUT) is too small\n");
-			return -EINVAL;
+		if (vq->memory != VB2_MEMORY_DMABUF) {
+			if (IS_ERR_OR_NULL(ERR_PTR(
+						vb2_dma_contig_plane_dma_addr(vb, 0)))) {
+				mfc_err("Plane memory not allocated\n");
+				return -EINVAL;
+			}
+			if (vb2_plane_size(vb, 0) < ctx->dec_src_buf_size) {
+				mfc_err("Plane buffer (OUTPUT) is too small\n");
+				return -EINVAL;
+			}
 		}
 
 		i = vb->index;
 		ctx->src_bufs[i].b = vbuf;
-		ctx->src_bufs[i].cookie.stream =
-					vb2_dma_contig_plane_dma_addr(vb, 0);
+		ctx->src_bufs[i].cookie.stream = (vq->memory == VB2_MEMORY_DMABUF) ?
+					0 : vb2_dma_contig_plane_dma_addr(vb, 0);
 		ctx->src_bufs_cnt++;
 	} else {
 		mfc_err("s5p_mfc_buf_init: unknown queue type\n");
 		return -EINVAL;
+	}
+	return 0;
+}
+
+static int s5p_mfc_dec_buf_prepare(struct vb2_buffer *vb)
+{
+	struct vb2_queue *vq = vb->vb2_queue;
+	struct s5p_mfc_ctx *ctx = vb2_get_drv_priv(vq);
+
+	if (vq->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+		dma_addr_t dma = vb2_dma_contig_plane_dma_addr(vb, 0);
+
+		if (IS_ERR_OR_NULL(ERR_PTR(dma))) {
+			mfc_err("OUTPUT plane DMA address invalid\n");
+			return -EINVAL;
+		}
+		ctx->src_bufs[vb->index].b = to_vb2_v4l2_buffer(vb);
+		ctx->src_bufs[vb->index].cookie.stream = dma;
+		/* Producer may still hold a cached CPU mapping */
+		if (vq->memory == VB2_MEMORY_DMABUF) {
+			struct device *adev = vq->alloc_devs[0] ? : vq->dev;
+			size_t len = min_t(size_t, vb2_get_plane_payload(vb, 0),
+					   vb2_plane_size(vb, 0));
+			size_t off = 0, chunk;
+
+			while (off < len) {
+				chunk = min_t(size_t, len - off,
+					      PAGE_SIZE - offset_in_page(dma + off));
+				dma_sync_single_for_device(adev, dma + off, chunk,
+							   DMA_TO_DEVICE);
+				off += chunk;
+			}
+		}
+	} else if (vq->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+		ctx->dst_bufs[vb->index].b = to_vb2_v4l2_buffer(vb);
+		if (vb2_plane_size(vb, 0) < ctx->luma_size ||
+		    vb2_plane_size(vb, 1) < ctx->chroma_size) {
+			mfc_err("CAPTURE plane too small\n");
+			return -EINVAL;
+		}
 	}
 	return 0;
 }
@@ -1160,6 +1213,7 @@ static void s5p_mfc_buf_queue(struct vb2_buffer *vb)
 static const struct vb2_ops s5p_mfc_dec_qops = {
 	.queue_setup		= s5p_mfc_queue_setup,
 	.buf_init		= s5p_mfc_buf_init,
+	.buf_prepare		= s5p_mfc_dec_buf_prepare,
 	.start_streaming	= s5p_mfc_start_streaming,
 	.stop_streaming		= s5p_mfc_stop_streaming,
 	.buf_queue		= s5p_mfc_buf_queue,
