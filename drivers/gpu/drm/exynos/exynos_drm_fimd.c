@@ -324,6 +324,10 @@ static void fimd_wait_for_vblank(struct exynos_drm_crtc *crtc)
 	if (ctx->suspended)
 		return;
 
+	/* A frame interrupt latched while masked would end the wait early */
+	if (!ctx->i80_if)
+		writel(VIDINTCON1_INT_FRAME, ctx->regs + VIDINTCON1);
+
 	atomic_set(&ctx->wait_vsync_event, 1);
 
 	/*
