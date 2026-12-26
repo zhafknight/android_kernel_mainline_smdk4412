@@ -158,7 +158,7 @@ static ssize_t store_ehci_power(struct device *dev,
 	int irq;
 	int ret = 0;
 
-	if (sscanf(buf, "%d", &power_on) != 1)
+	if (kstrtoint(buf, 0, &power_on) || (power_on != 0 && power_on != 1))
 		return -EINVAL;
 
 	device_lock(dev);
@@ -167,11 +167,8 @@ static ssize_t store_ehci_power(struct device *dev,
 		exynos_ehci->power_on = false;
 		usb_remove_hcd(hcd);
 		exynos_ehci_phy_disable(dev);
-	} else if (power_on) {
+	} else if (power_on && !exynos_ehci->power_on) {
 		dev_info(dev, "Powering on EHCI\n");
-		if (exynos_ehci->power_on)
-			usb_remove_hcd(hcd);
-
 		ret = exynos_ehci_phy_enable(dev);
 		if (ret) {
 			dev_err(&pdev->dev, "Failed to enable USB phy\n");
@@ -181,20 +178,24 @@ static ssize_t store_ehci_power(struct device *dev,
 		writel(EHCI_INSNREG00_ENABLE_DMA_BURST | EHCI_INSNREG00_OHCI_SUSP_LEGACY, EHCI_INSNREG00(hcd->regs));
 
 		irq = platform_get_irq(pdev, 0);
-		if (!irq) {
-			dev_err(dev, "IRQ get failed!\n");
+		if (irq < 0) {
+			ret = irq;
+			exynos_ehci_phy_disable(dev);
 			goto err;
 		}
 
 		ret = usb_add_hcd(hcd, irq, IRQF_SHARED);
 		if (ret < 0) {
-			dev_err(dev, "Power on failed!\n");
+			exynos_ehci_phy_disable(dev);
+			dev_err(dev, "Power on failed: %d\n", ret);
 			goto err;
 		}
 		exynos_ehci->power_on = true;
 	}
 err:
 	device_unlock(dev);
+	if (ret < 0)
+		return ret;
 	return count;
 }
 
