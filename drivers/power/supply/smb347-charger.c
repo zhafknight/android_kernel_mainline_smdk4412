@@ -10,15 +10,19 @@
 
 #include <linux/delay.h>
 #include <linux/err.h>
+#include <linux/gpio/consumer.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/i2c.h>
+#include <linux/pm_wakeirq.h>
+#include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
+#include <linux/workqueue.h>
 
 #include <dt-bindings/power/summit,smb347-charger.h>
 
@@ -206,6 +210,8 @@ struct smb347_charger {
 	struct power_supply	*mains;
 	struct power_supply	*usb;
 	struct regulator_dev	*usb_rdev;
+	struct gpio_desc	*ta_conn_gpio;
+	struct delayed_work	ta_work;
 	unsigned int		id;
 	bool			mains_online;
 	bool			usb_online;
@@ -318,6 +324,20 @@ static int smb347_update_ps_status(struct smb347_charger *smb)
 	bool dc = false;
 	unsigned int val;
 	int ret;
+
+	if (smb->ta_conn_gpio) {
+		bool conn = gpiod_get_value_cansleep(smb->ta_conn_gpio) > 0;
+
+		if (smb->use_mains)
+			dc = conn;
+		if (smb->use_usb)
+			usb = conn;
+
+		ret = smb->mains_online != dc || smb->usb_online != usb;
+		smb->mains_online = dc;
+		smb->usb_online = usb;
+		return ret;
+	}
 
 	ret = regmap_read(smb->regmap, IRQSTAT_E, &val);
 	if (ret < 0)
@@ -899,14 +919,14 @@ static irqreturn_t smb347_interrupt(int irq, void *data)
 	 * If we got an under voltage interrupt it means that AC/USB input
 	 * was connected or disconnected.
 	 */
-	if (irqstat_e & (IRQSTAT_E_USBIN_UV_IRQ | IRQSTAT_E_DCIN_UV_IRQ)) {
-		if (smb347_update_ps_status(smb) > 0) {
-			smb347_start_stop_charging(smb);
-			if (smb->use_mains)
-				power_supply_changed(smb->mains);
-			if (smb->use_usb)
-				power_supply_changed(smb->usb);
-		}
+	if (smb347_update_ps_status(smb) > 0) {
+		smb347_start_stop_charging(smb);
+		if (smb->use_mains)
+			power_supply_changed(smb->mains);
+		if (smb->use_usb)
+			power_supply_changed(smb->usb);
+		handled = true;
+	} else if (irqstat_e & (IRQSTAT_E_USBIN_UV_IRQ | IRQSTAT_E_DCIN_UV_IRQ)) {
 		handled = true;
 	}
 
@@ -959,12 +979,63 @@ static inline int smb347_irq_disable(struct smb347_charger *smb)
 	return smb347_irq_set(smb, false);
 }
 
+static void smb347_ta_work_fn(struct work_struct *work)
+{
+	struct smb347_charger *smb = container_of(work, struct smb347_charger,
+						  ta_work.work);
+
+	smb347_update_ps_status(smb);
+	if (smb347_is_ps_online(smb)) {
+		/* The chip can lose its volatile settings without input power */
+		regcache_drop_region(smb->regmap, 0, SMB347_MAX_REGISTER);
+		if (smb347_hw_init(smb) < 0)
+			dev_err(smb->dev, "failed to set up the charger\n");
+	} else {
+		smb347_start_stop_charging(smb);
+	}
+	if (smb->use_mains)
+		power_supply_changed(smb->mains);
+	if (smb->use_usb)
+		power_supply_changed(smb->usb);
+}
+
+static irqreturn_t smb347_ta_irq(int irq, void *data)
+{
+	struct smb347_charger *smb = data;
+
+	pm_wakeup_event(smb->dev, 1000);
+	mod_delayed_work(system_wq, &smb->ta_work, msecs_to_jiffies(50));
+	return IRQ_HANDLED;
+}
+
 static int smb347_irq_init(struct smb347_charger *smb,
 			   struct i2c_client *client)
 {
 	int ret;
 
 	smb->irq_unsupported = true;
+
+	if (smb->ta_conn_gpio) {
+		int ta_irq = gpiod_to_irq(smb->ta_conn_gpio);
+
+		if (ta_irq < 0)
+			return ta_irq;
+
+		ret = devm_request_threaded_irq(smb->dev, ta_irq, NULL,
+						smb347_ta_irq,
+						IRQF_TRIGGER_RISING |
+						IRQF_TRIGGER_FALLING |
+						IRQF_ONESHOT,
+						client->name, smb);
+		if (ret)
+			return ret;
+
+		ret = devm_device_init_wakeup(smb->dev);
+		if (ret)
+			return ret;
+
+		return devm_pm_set_wake_irq(smb->dev, ta_irq);
+	}
 
 	/*
 	 * Interrupt pin is optional. If it is connected, we setup the
@@ -1126,6 +1197,7 @@ static int smb347_get_property_locked(struct power_supply *psy,
 
 	switch (prop) {
 	case POWER_SUPPLY_PROP_STATUS:
+		smb347_update_ps_status(smb);
 		ret = smb347_get_charging_status(smb, psy);
 		if (ret < 0)
 			return ret;
@@ -1159,6 +1231,7 @@ static int smb347_get_property_locked(struct power_supply *psy,
 		break;
 
 	case POWER_SUPPLY_PROP_ONLINE:
+		smb347_update_ps_status(smb);
 		if (psy->desc->type == POWER_SUPPLY_TYPE_USB)
 			val->intval = smb->usb_online;
 		else
@@ -1582,6 +1655,12 @@ static int smb347_probe(struct i2c_client *client)
 	if (IS_ERR(smb->regmap))
 		return PTR_ERR(smb->regmap);
 
+	INIT_DELAYED_WORK(&smb->ta_work, smb347_ta_work_fn);
+	smb->ta_conn_gpio = devm_gpiod_get_optional(dev, "ta-connected",
+						    GPIOD_IN);
+	if (IS_ERR(smb->ta_conn_gpio))
+		return PTR_ERR(smb->ta_conn_gpio);
+
 	mains_usb_cfg.drv_data = smb;
 	mains_usb_cfg.fwnode = dev_fwnode(dev);
 	if (smb->use_mains) {
@@ -1629,6 +1708,7 @@ static void smb347_remove(struct i2c_client *client)
 {
 	struct smb347_charger *smb = i2c_get_clientdata(client);
 
+	cancel_delayed_work_sync(&smb->ta_work);
 	smb347_usb_vbus_regulator_disable(smb->usb_rdev);
 	smb347_irq_disable(smb);
 }
