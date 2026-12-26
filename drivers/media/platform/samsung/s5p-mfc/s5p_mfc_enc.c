@@ -2822,13 +2822,28 @@ int s5p_mfc_enc_ctrls_setup(struct s5p_mfc_ctx *ctx)
 		return ctx->ctrl_handler.error;
 	}
 	for (i = 0; i < NUM_CTRLS; i++) {
+		int def = controls[i].default_value;
+
+		if (!IS_MFCV6_PLUS(ctx->dev)) {
+			switch (controls[i].id) {
+			case V4L2_CID_MPEG_VIDEO_H264_LEVEL:
+				def = V4L2_MPEG_VIDEO_H264_LEVEL_4_0;
+				break;
+			case V4L2_CID_MPEG_MFC51_VIDEO_RC_REACTION_COEFF:
+				def = 100;
+				break;
+			case V4L2_CID_MPEG_VIDEO_H264_I_FRAME_QP:
+				def = 24;
+				break;
+			}
+		}
 		if (IS_MFC51_PRIV(controls[i].id)) {
 			memset(&cfg, 0, sizeof(struct v4l2_ctrl_config));
 			cfg.ops = &s5p_mfc_enc_ctrl_ops;
 			cfg.id = controls[i].id;
 			cfg.min = controls[i].minimum;
 			cfg.max = controls[i].maximum;
-			cfg.def = controls[i].default_value;
+			cfg.def = def;
 			cfg.name = controls[i].name;
 			cfg.type = controls[i].type;
 			cfg.flags = 0;
@@ -2850,15 +2865,13 @@ int s5p_mfc_enc_ctrls_setup(struct s5p_mfc_ctx *ctx)
 				ctx->ctrls[i] = v4l2_ctrl_new_std_menu(
 					&ctx->ctrl_handler,
 					&s5p_mfc_enc_ctrl_ops, controls[i].id,
-					controls[i].maximum, 0,
-					controls[i].default_value);
+					controls[i].maximum, 0, def);
 			} else {
 				ctx->ctrls[i] = v4l2_ctrl_new_std(
 					&ctx->ctrl_handler,
 					&s5p_mfc_enc_ctrl_ops, controls[i].id,
 					controls[i].minimum,
-					controls[i].maximum, controls[i].step,
-					controls[i].default_value);
+					controls[i].maximum, controls[i].step, def);
 			}
 		}
 		if (ctx->ctrl_handler.error) {
