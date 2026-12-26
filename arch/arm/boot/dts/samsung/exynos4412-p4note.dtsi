@@ -440,6 +440,17 @@
 	cpu0-supply = <&buck2_reg>;
 };
 
+/* Throttling limits of the vendor kernel for this board */
+&cpu_alert0 {
+	temperature = <80000>;
+	hysteresis = <2000>;
+};
+
+&cpu_alert1 {
+	temperature = <103000>;
+	hysteresis = <16000>;
+};
+
 &cpu_thermal {
 	cooling-maps {
 		map0 {
