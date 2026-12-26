@@ -29,6 +29,10 @@ struct lima_sched_task {
 	bool recoverable;
 	struct lima_bo *heap;
 
+	/* submitting process, for the error dump */
+	char pname[TASK_COMM_LEN];
+	pid_t pid;
+
 	/* pipe fence */
 	struct dma_fence *fence;
 };
