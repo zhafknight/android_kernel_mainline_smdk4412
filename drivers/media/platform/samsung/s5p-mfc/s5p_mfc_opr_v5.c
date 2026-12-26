@@ -1180,14 +1180,21 @@ static int s5p_mfc_run_dec_frame(struct s5p_mfc_ctx *ctx, int last_frame)
 	/* Get the next source buffer */
 	temp_vb = list_entry(ctx->src_queue.next, struct s5p_mfc_buf, list);
 	temp_vb->flags |= MFC_BUF_FLAG_USED;
-	s5p_mfc_set_dec_stream_buffer_v5(ctx,
-		vb2_dma_contig_plane_dma_addr(&temp_vb->b->vb2_buf, 0),
-		ctx->consumed_stream, temp_vb->b->vb2_buf.planes[0].bytesused);
-	dev->curr_ctx = ctx->num;
-	if (temp_vb->b->vb2_buf.planes[0].bytesused == 0) {
-		last_frame = MFC_DEC_LAST_FRAME;
-		mfc_debug(2, "Setting ctx->state to FINISHING\n");
-		ctx->state = MFCINST_FINISHING;
+	{
+		unsigned int data_ofs = temp_vb->b->vb2_buf.planes[0].data_offset;
+		unsigned int bytesused = temp_vb->b->vb2_buf.planes[0].bytesused;
+		unsigned int payload = (bytesused > data_ofs) ?
+					(bytesused - data_ofs) : 0;
+
+		s5p_mfc_set_dec_stream_buffer_v5(ctx,
+			vb2_dma_contig_plane_dma_addr(&temp_vb->b->vb2_buf, 0),
+			ctx->consumed_stream + data_ofs, payload);
+		dev->curr_ctx = ctx->num;
+		if (payload == 0) {
+			last_frame = MFC_DEC_LAST_FRAME;
+			mfc_debug(2, "Setting ctx->state to FINISHING\n");
+			ctx->state = MFCINST_FINISHING;
+		}
 	}
 	s5p_mfc_decode_one_frame_v5(ctx, last_frame);
 	return 0;
@@ -1258,9 +1265,16 @@ static void s5p_mfc_run_init_dec(struct s5p_mfc_ctx *ctx)
 	s5p_mfc_set_dec_desc_buffer(ctx);
 	mfc_debug(2, "Header size: %d\n",
 			temp_vb->b->vb2_buf.planes[0].bytesused);
-	s5p_mfc_set_dec_stream_buffer_v5(ctx,
-			vb2_dma_contig_plane_dma_addr(&temp_vb->b->vb2_buf, 0),
-			0, temp_vb->b->vb2_buf.planes[0].bytesused);
+	{
+		unsigned int data_ofs = temp_vb->b->vb2_buf.planes[0].data_offset;
+		unsigned int bytesused = temp_vb->b->vb2_buf.planes[0].bytesused;
+		unsigned int payload = (bytesused > data_ofs) ?
+					(bytesused - data_ofs) : 0;
+
+		s5p_mfc_set_dec_stream_buffer_v5(ctx,
+				vb2_dma_contig_plane_dma_addr(&temp_vb->b->vb2_buf, 0),
+				data_ofs, payload);
+	}
 	dev->curr_ctx = ctx->num;
 	s5p_mfc_init_decode_v5(ctx);
 }
@@ -1302,9 +1316,16 @@ static int s5p_mfc_run_init_dec_buffers(struct s5p_mfc_ctx *ctx)
 	temp_vb = list_entry(ctx->src_queue.next, struct s5p_mfc_buf, list);
 	mfc_debug(2, "Header size: %d\n",
 			temp_vb->b->vb2_buf.planes[0].bytesused);
-	s5p_mfc_set_dec_stream_buffer_v5(ctx,
-			vb2_dma_contig_plane_dma_addr(&temp_vb->b->vb2_buf, 0),
-			0, temp_vb->b->vb2_buf.planes[0].bytesused);
+	{
+		unsigned int data_ofs = temp_vb->b->vb2_buf.planes[0].data_offset;
+		unsigned int bytesused = temp_vb->b->vb2_buf.planes[0].bytesused;
+		unsigned int payload = (bytesused > data_ofs) ?
+					(bytesused - data_ofs) : 0;
+
+		s5p_mfc_set_dec_stream_buffer_v5(ctx,
+				vb2_dma_contig_plane_dma_addr(&temp_vb->b->vb2_buf, 0),
+				data_ofs, payload);
+	}
 	dev->curr_ctx = ctx->num;
 	ret = s5p_mfc_set_dec_frame_buffer_v5(ctx);
 	if (ret) {
