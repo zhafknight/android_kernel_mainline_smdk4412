@@ -559,6 +559,16 @@ config KEYBOARD_PMIC8XXX
 	  To compile this driver as a module, choose M here: the module will
 	  be called pmic8xxx-keypad.
 
+config KEYBOARD_P4NOTE_DOCK
+	tristate "Samsung Galaxy Note 10.1 keyboard dock"
+	depends on EXTCON_SAMSUNG_30PIN && SERIAL_DEV_BUS && OF
+	help
+	  Say Y here to support the keyboard dock that is connected to the
+	  30-pin connector of the Samsung Galaxy Note 10.1.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called p4note-keyboard-dock.
+
 config KEYBOARD_SAMSUNG
 	tristate "Samsung keypad support"
 	depends on HAS_IOMEM && HAVE_CLK
