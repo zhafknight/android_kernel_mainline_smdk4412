@@ -194,7 +194,9 @@ void fimc_hw_set_out_dma(struct fimc_ctx *ctx)
 	if (fmt->colplanes == 1)
 		cfg |= ctx->out_order_1p;
 	else if (fmt->colplanes == 2)
-		cfg |= ctx->out_order_2p | FIMC_REG_CIOCTRL_YCBCR_2PLANE;
+		cfg |= (fmt->fourcc == V4L2_PIX_FMT_NV21 ?
+			FIMC_REG_CIOCTRL_ORDER2P_LSB_CRCB : ctx->out_order_2p) |
+		       FIMC_REG_CIOCTRL_YCBCR_2PLANE;
 	else if (fmt->colplanes == 3)
 		cfg |= FIMC_REG_CIOCTRL_YCBCR_3PLANE;
 
