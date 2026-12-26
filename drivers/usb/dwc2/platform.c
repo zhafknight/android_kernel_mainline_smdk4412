@@ -702,6 +702,8 @@ static int __maybe_unused dwc2_suspend(struct device *dev)
 
 	if (dwc2->ll_hw_enabled &&
 	    (is_device_mode || dwc2_host_can_poweroff_phy(dwc2))) {
+		/* the handler must not touch the unclocked core */
+		disable_irq(dwc2->irq);
 		ret = __dwc2_lowlevel_hw_disable(dwc2);
 		dwc2->phy_off_for_suspend = true;
 	}
@@ -739,6 +741,7 @@ static int __maybe_unused dwc2_resume(struct device *dev)
 		ret = __dwc2_lowlevel_hw_enable(dwc2);
 		if (ret)
 			return ret;
+		enable_irq(dwc2->irq);
 	}
 	dwc2->phy_off_for_suspend = false;
 

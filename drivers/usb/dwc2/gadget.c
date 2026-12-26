@@ -4573,6 +4573,10 @@ static int dwc2_hsotg_udc_start(struct usb_gadget *gadget,
 		ret = dwc2_lowlevel_hw_enable(hsotg);
 		if (ret)
 			goto err;
+		if (hsotg->irq_masked) {
+			hsotg->irq_masked = 0;
+			enable_irq(hsotg->irq);
+		}
 	}
 
 	if (!IS_ERR_OR_NULL(hsotg->uphy))
@@ -4640,8 +4644,14 @@ static int dwc2_hsotg_udc_stop(struct usb_gadget *gadget)
 	if (!IS_ERR_OR_NULL(hsotg->uphy))
 		otg_set_peripheral(hsotg->uphy->otg, NULL);
 
-	if (hsotg->dr_mode == USB_DR_MODE_PERIPHERAL)
+	if (hsotg->dr_mode == USB_DR_MODE_PERIPHERAL) {
+		/* the handler must not touch the unclocked core */
+		if (!hsotg->irq_masked) {
+			disable_irq(hsotg->irq);
+			hsotg->irq_masked = 1;
+		}
 		dwc2_lowlevel_hw_disable(hsotg);
+	}
 
 	return 0;
 }
