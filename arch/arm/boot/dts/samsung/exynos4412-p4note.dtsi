@@ -1969,6 +1969,11 @@
 	pinctrl-0 = <&uart_sel>;
 	pinctrl-names = "default";
 	status = "okay";
+
+	keyboard-dock {
+		compatible = "samsung,p4note-keyboard-dock";
+		samsung,connector = <&conn_30pin>;
+	};
 };
 
 &tmu {
