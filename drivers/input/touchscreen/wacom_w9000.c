@@ -13,7 +13,9 @@
 #include <linux/i2c.h>
 #include <linux/input.h>
 #include <linux/input/touchscreen.h>
+#include <linux/mutex.h>
 #include <linux/unaligned.h>
+#include <linux/workqueue.h>
 
 /* Message length */
 #define CMD_QUERY_NUM_MAX	9
@@ -21,6 +23,8 @@
 
 /* Commands */
 #define CMD_QUERY		0x2a
+
+#define WACOM_INSERT_DEBOUNCE_MS	50
 
 struct wacom_w9000_variant {
 	const unsigned int cmd_query_num;
@@ -50,6 +54,12 @@ struct wacom_w9000_data {
 	unsigned int irq;
 	unsigned int pen_insert_irq;
 
+	struct mutex power_lock;	/* power and pen insert state */
+	struct delayed_work insert_work;
+
+	bool opened;
+	bool suspended;
+	bool powered;
 	bool pen_inserted;
 	bool pen_proximity;
 };
@@ -135,6 +145,9 @@ static int wacom_w9000_power_on(struct wacom_w9000_data *wacom_data)
 {
 	int error;
 
+	if (wacom_data->powered)
+		return 0;
+
 	error = regulator_enable(wacom_data->regulator);
 	if (error) {
 		dev_err(&wacom_data->client->dev, "Failed to enable regulators: %d\n", error);
@@ -145,17 +158,56 @@ static int wacom_w9000_power_on(struct wacom_w9000_data *wacom_data)
 	gpiod_set_value_cansleep(wacom_data->reset_gpio, 0);
 	msleep(200);
 
+	wacom_data->powered = true;
 	enable_irq(wacom_data->irq);
 
-	return error;
+	return 0;
 }
 
 static void wacom_w9000_power_off(struct wacom_w9000_data *wacom_data)
 {
+	if (!wacom_data->powered)
+		return;
+
 	disable_irq(wacom_data->irq);
 	gpiod_set_value_cansleep(wacom_data->sleep_gpio, 1);
 	gpiod_set_value_cansleep(wacom_data->reset_gpio, 1);
 	regulator_disable(wacom_data->regulator);
+	wacom_data->powered = false;
+}
+
+/* Called with power_lock held. */
+static int wacom_w9000_update_power(struct wacom_w9000_data *wacom_data)
+{
+	if (wacom_data->opened && !wacom_data->suspended && !wacom_data->pen_inserted)
+		return wacom_w9000_power_on(wacom_data);
+
+	wacom_w9000_power_off(wacom_data);
+	return 0;
+}
+
+static void wacom_w9000_read_insert(struct wacom_w9000_data *wacom_data)
+{
+	if (!wacom_data->pen_inserted_gpio)
+		return;
+
+	wacom_data->pen_inserted =
+		gpiod_get_value_cansleep(wacom_data->pen_inserted_gpio) > 0;
+	input_report_switch(wacom_data->input_dev, SW_PEN_INSERTED,
+			    wacom_data->pen_inserted);
+	input_sync(wacom_data->input_dev);
+}
+
+static void wacom_w9000_insert_work(struct work_struct *work)
+{
+	struct wacom_w9000_data *wacom_data =
+		container_of(work, struct wacom_w9000_data, insert_work.work);
+
+	guard(mutex)(&wacom_data->power_lock);
+
+	wacom_w9000_read_insert(wacom_data);
+
+	wacom_w9000_update_power(wacom_data);
 }
 
 static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
@@ -226,26 +278,9 @@ static irqreturn_t wacom_w9000_interrupt(int irq, void *dev_id)
 static irqreturn_t wacom_w9000_interrupt_pen_insert(int irq, void *dev_id)
 {
 	struct wacom_w9000_data *wacom_data = dev_id;
-	struct device *dev = &wacom_data->client->dev;
-	int error;
-	bool pen_inserted;
 
-	pen_inserted = gpiod_get_value_cansleep(wacom_data->pen_inserted_gpio);
-
-	input_report_switch(wacom_data->input_dev, SW_PEN_INSERTED, pen_inserted);
-	input_sync(wacom_data->input_dev);
-
-	if (!pen_inserted && wacom_data->pen_inserted) {
-		error = wacom_w9000_power_on(wacom_data);
-		if (error)
-			return IRQ_HANDLED;
-	} else if (pen_inserted && !wacom_data->pen_inserted) {
-		wacom_w9000_power_off(wacom_data);
-	}
-
-	dev_dbg(dev, "Pen inserted changed from %d to %d", wacom_data->pen_inserted, pen_inserted);
-
-	wacom_data->pen_inserted = pen_inserted;
+	mod_delayed_work(system_freezable_wq, &wacom_data->insert_work,
+			 msecs_to_jiffies(WACOM_INSERT_DEBOUNCE_MS));
 
 	return IRQ_HANDLED;
 }
@@ -255,21 +290,18 @@ static int wacom_w9000_open(struct input_dev *dev)
 	struct wacom_w9000_data *wacom_data = input_get_drvdata(dev);
 	int error;
 
-	if (wacom_data->pen_inserted_gpio) {
-		wacom_data->pen_inserted = gpiod_get_value_cansleep(wacom_data->pen_inserted_gpio);
-
-		input_report_switch(wacom_data->input_dev, SW_PEN_INSERTED,
-				    wacom_data->pen_inserted);
-		input_sync(wacom_data->input_dev);
-
-		enable_irq(wacom_data->pen_insert_irq);
-	}
-
-	if (!wacom_data->pen_inserted) {
-		error = wacom_w9000_power_on(wacom_data);
-		if (error)
+	scoped_guard(mutex, &wacom_data->power_lock) {
+		wacom_data->opened = true;
+		wacom_w9000_read_insert(wacom_data);
+		error = wacom_w9000_update_power(wacom_data);
+		if (error) {
+			wacom_data->opened = false;
 			return error;
+		}
 	}
+
+	if (wacom_data->pen_inserted_gpio)
+		enable_irq(wacom_data->pen_insert_irq);
 
 	return 0;
 }
@@ -280,17 +312,12 @@ static void wacom_w9000_close(struct input_dev *dev)
 
 	if (wacom_data->pen_inserted_gpio) {
 		disable_irq(wacom_data->pen_insert_irq);
-
-		wacom_data->pen_inserted = gpiod_get_value_cansleep(wacom_data->pen_inserted_gpio);
-
-		input_report_switch(wacom_data->input_dev, SW_PEN_INSERTED,
-				    wacom_data->pen_inserted);
-		input_sync(wacom_data->input_dev);
+		cancel_delayed_work_sync(&wacom_data->insert_work);
 	}
 
-	if (!wacom_data->pen_inserted) {
-		wacom_w9000_power_off(wacom_data);
-	}
+	guard(mutex)(&wacom_data->power_lock);
+	wacom_data->opened = false;
+	wacom_w9000_update_power(wacom_data);
 }
 
 static int wacom_w9000_probe(struct i2c_client *client)
@@ -320,6 +347,11 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	}
 
 	wacom_data->client = client;
+	INIT_DELAYED_WORK(&wacom_data->insert_work, wacom_w9000_insert_work);
+
+	error = devm_mutex_init(dev, &wacom_data->power_lock);
+	if (error)
+		return error;
 
 	input_dev = devm_input_allocate_device(dev);
 	if (!input_dev)
@@ -436,9 +468,6 @@ static int wacom_w9000_probe(struct i2c_client *client)
 
 		input_set_capability(input_dev, EV_SW, SW_PEN_INSERTED);
 	}
-	else {
-		wacom_data->pen_inserted = false;
-	}
 
 	error = input_register_device(wacom_data->input_dev);
 	if (error) {
@@ -450,15 +479,11 @@ static int wacom_w9000_probe(struct i2c_client *client)
 
 static int wacom_w9000_suspend(struct device *dev)
 {
-	struct i2c_client *client = to_i2c_client(dev);
-	struct wacom_w9000_data *wacom_data = i2c_get_clientdata(client);
+	struct wacom_w9000_data *wacom_data = dev_get_drvdata(dev);
 
-	if (wacom_data->pen_inserted_gpio) {
-		disable_irq(wacom_data->pen_insert_irq);
-	}
-
-	if (!wacom_data->pen_inserted) {
-		wacom_w9000_power_off(wacom_data);
+	scoped_guard(mutex, &wacom_data->power_lock) {
+		wacom_data->suspended = true;
+		wacom_w9000_update_power(wacom_data);
 	}
 
 	return 0;
@@ -466,23 +491,15 @@ static int wacom_w9000_suspend(struct device *dev)
 
 static int wacom_w9000_resume(struct device *dev)
 {
-	struct i2c_client *client = to_i2c_client(dev);
-	struct wacom_w9000_data *wacom_data = i2c_get_clientdata(client);
-	int error = 0;
+	struct wacom_w9000_data *wacom_data = dev_get_drvdata(dev);
 
-	if (wacom_data->pen_inserted_gpio) {
-		wacom_data->pen_inserted = gpiod_get_value_cansleep(wacom_data->pen_inserted_gpio);
-		input_report_switch(wacom_data->input_dev, SW_PEN_INSERTED,
-				    wacom_data->pen_inserted);
-		input_sync(wacom_data->input_dev);
-		enable_irq(wacom_data->pen_insert_irq);
-	}
+	scoped_guard(mutex, &wacom_data->power_lock)
+		wacom_data->suspended = false;
 
-	if (!wacom_data->pen_inserted) {
-		error = wacom_w9000_power_on(wacom_data);
-	}
+	/* powers the digitizer up, and catches a pen moved during suspend */
+	mod_delayed_work(system_freezable_wq, &wacom_data->insert_work, 0);
 
-	return error;
+	return 0;
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(wacom_w9000_pm, wacom_w9000_suspend, wacom_w9000_resume);
