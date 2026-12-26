@@ -431,9 +431,11 @@ static void s5p_mfc_handle_frame_new(struct s5p_mfc_ctx *ctx, unsigned int err)
 			vb2_buffer_done(&dst_buf->b->vb2_buf, err ?
 				VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
 
-			break;
+			return;
 		}
 	}
+	mfc_err_limited("ctx %d: display buffer %x not queued (dst %u)\n",
+			ctx->num, dspl_y_addr, ctx->dst_queue_cnt);
 }
 
 /* Handle frame decoding interrupt */
@@ -598,7 +600,7 @@ leave_handle_frame:
 static void s5p_mfc_handle_error(struct s5p_mfc_dev *dev,
 		struct s5p_mfc_ctx *ctx, unsigned int reason, unsigned int err)
 {
-	mfc_err("Interrupt Error: %08x\n", err);
+	mfc_err("Interrupt Error: %08x (state %d)\n", err, ctx ? ctx->state : -1);
 
 	if (ctx) {
 		/* Error recovery is dependent on the state of context */
