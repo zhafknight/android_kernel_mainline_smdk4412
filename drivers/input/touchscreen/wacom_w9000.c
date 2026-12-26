@@ -26,6 +26,9 @@ struct wacom_w9000_variant {
 	const unsigned int cmd_query_num;
 	const unsigned int msg_coord_num;
 	const char *name;
+	/* active area, when smaller than the queried range */
+	u16 min_x, min_y;
+	u16 max_x, max_y;
 };
 
 struct wacom_w9000_data {
@@ -187,10 +190,8 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 		pressure = get_unaligned_be16(&data[5]);
 		distance = (wacom_data->variant->msg_coord_num >= 8) ? data[7] : 0;
 
-		if (x > wacom_data->prop.max_x)
-			x = wacom_data->prop.max_x;
-		if (y > wacom_data->prop.max_y)
-			y = wacom_data->prop.max_y;
+		x = clamp_t(u16, x, wacom_data->variant->min_x, wacom_data->prop.max_x);
+		y = clamp_t(u16, y, wacom_data->variant->min_y, wacom_data->prop.max_y);
 
 		touchscreen_report_pos(wacom_data->input_dev, &wacom_data->prop, x, y, false);
 		input_report_abs(wacom_data->input_dev, ABS_PRESSURE, pressure);
@@ -372,6 +373,11 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	if (error)
 		return dev_err_probe(dev, error, "Failed to query\n");
 
+	if (wacom_data->variant->max_x)
+		wacom_data->prop.max_x = wacom_data->variant->max_x;
+	if (wacom_data->variant->max_y)
+		wacom_data->prop.max_y = wacom_data->variant->max_y;
+
 	input_dev->name = wacom_data->variant->name;
 	input_dev->id.bustype = BUS_I2C;
 	input_dev->dev.parent = dev;
@@ -387,8 +393,10 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	input_set_capability(input_dev, EV_KEY, BTN_TOOL_RUBBER);
 	input_set_capability(input_dev, EV_KEY, BTN_STYLUS);
 
-	input_set_abs_params(input_dev, ABS_X, 0, wacom_data->prop.max_x, 4, 0);
-	input_set_abs_params(input_dev, ABS_Y, 0, wacom_data->prop.max_y, 4, 0);
+	input_set_abs_params(input_dev, ABS_X, wacom_data->variant->min_x,
+			     wacom_data->prop.max_x, 4, 0);
+	input_set_abs_params(input_dev, ABS_Y, wacom_data->variant->min_y,
+			     wacom_data->prop.max_y, 4, 0);
 	input_set_abs_params(input_dev, ABS_PRESSURE, 0, wacom_data->max_pressure, 0, 0);
 	input_set_abs_params(input_dev, ABS_DISTANCE, 0, 255, 0, 0);
 
@@ -399,10 +407,14 @@ static int wacom_w9000_probe(struct i2c_client *client)
 
 	error = device_property_read_u32(dev, "touchscreen-x-mm", &val);
 	if (!error && val)
-		input_abs_set_res(input_dev, ABS_X, input_abs_get_max(input_dev, ABS_X) / val);
+		input_abs_set_res(input_dev, ABS_X,
+				  (input_abs_get_max(input_dev, ABS_X) -
+				   input_abs_get_min(input_dev, ABS_X)) / val);
 	error = device_property_read_u32(dev, "touchscreen-y-mm", &val);
 	if (!error && val)
-		input_abs_set_res(input_dev, ABS_Y, input_abs_get_max(input_dev, ABS_Y) / val);
+		input_abs_set_res(input_dev, ABS_Y,
+				  (input_abs_get_max(input_dev, ABS_Y) -
+				   input_abs_get_min(input_dev, ABS_Y)) / val);
 
 	error = devm_request_threaded_irq(dev, wacom_data->irq, NULL, wacom_w9000_interrupt,
 					IRQF_ONESHOT | IRQF_NO_AUTOEN, client->name, wacom_data);
@@ -499,11 +511,22 @@ static const struct wacom_w9000_variant w8501_q1 = {
 	.name = "Wacom W8501 Q1 Digitizer",
 };
 
+static const struct wacom_w9000_variant g5sp_p4note = {
+	.cmd_query_num  = 9,
+	.msg_coord_num  = 7,
+	.name = "sec_e-pen",
+	.min_x = 170,
+	.min_y = 170,
+	.max_x = 21866,
+	.max_y = 13730,
+};
+
 static const struct of_device_id wacom_w9000_of_match[] = {
 	{ .compatible = "wacom,w9007a-lt03", .data = &w9007a_lt03, },
 	{ .compatible = "wacom,w9007a-v1", .data = &w9007a_v1, },
 	{ .compatible = "wacom,w9002-kona", .data = &w9002_kona, },
 	{ .compatible = "wacom,w8501-q1", .data = &w8501_q1, },
+	{ .compatible = "wacom,g5sp-p4note", .data = &g5sp_p4note, },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, wacom_w9000_of_match);
@@ -513,6 +536,7 @@ static const struct i2c_device_id wacom_w9000_id[] = {
 	{ .name = "w9007a-v1", .driver_data = (kernel_ulong_t)&w9007a_v1 },
 	{ .name = "w9002-kona", .driver_data = (kernel_ulong_t)&w9002_kona },
 	{ .name = "w8501-q1", .driver_data = (kernel_ulong_t)&w8501_q1 },
+	{ .name = "g5sp-p4note", .driver_data = (kernel_ulong_t)&g5sp_p4note },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, wacom_w9000_id);
