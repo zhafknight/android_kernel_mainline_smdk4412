@@ -37,6 +37,7 @@ struct midas_priv {
 	unsigned int aif1_rate;
 
 	struct snd_soc_jack headset_jack;
+	bool stereo_speakers;
 };
 
 static struct snd_soc_jack_pin headset_jack_pins[] = {
@@ -266,8 +267,13 @@ static const struct snd_soc_ops midas_aif1_ops = {
 static int midas_ext_spkmode(struct snd_soc_dapm_widget *w,
 			     struct snd_kcontrol *kcontrol, int event)
 {
+	struct snd_soc_card *card = snd_soc_dapm_to_card(w->dapm);
+	struct midas_priv *priv = snd_soc_card_get_drvdata(card);
 	struct snd_soc_component *codec = snd_soc_dapm_to_component(w->dapm);
 	int ret = 0;
+
+	if (priv->stereo_speakers)
+		return 0;
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
@@ -593,6 +599,9 @@ static int midas_probe(struct platform_device *pdev)
 
 	snd_soc_card_set_drvdata(card, priv);
 	card->dev = dev;
+
+	priv->stereo_speakers = of_property_read_bool(dev->of_node,
+						      "samsung,stereo-speakers");
 
 	priv->gpio_fm_sel = devm_gpiod_get_optional(dev, "fm-sel", GPIOD_OUT_HIGH);
 	if (IS_ERR(priv->gpio_fm_sel))
