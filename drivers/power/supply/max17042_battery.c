@@ -475,6 +475,7 @@ static int max17042_get_property(struct power_supply *psy,
 		val->intval = data64;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_NOW:
+	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
 		if (!chip->pdata->enable_current_sense &&
 		    chip->design_cap_uah > 0) {
 			int soc_x100;
@@ -495,27 +496,6 @@ static int max17042_get_property(struct power_supply *psy,
 		do_div(data64, MAX17042_DEFAULT_TASK_PERIOD);
 		do_div(data64, chip->pdata->r_sns);
 		val->intval = data64;
-		break;
-	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
-		if (!chip->pdata->enable_current_sense &&
-		    chip->design_cap_uah > 0) {
-			int soc_x100;
-
-			ret = max17042_read_vfsoc_x100(chip, &soc_x100);
-			if (ret < 0)
-				return ret;
-			val->intval = div_u64((u64)soc_x100 *
-					      chip->design_cap_uah, 10000);
-			break;
-		}
-		ret = regmap_read(map, MAX17042_QH, &data);
-		if (ret < 0)
-			return ret;
-
-		data64 = sign_extend64(data, 15) * 5000000ll;
-		data64 *= chip->task_period;
-		data64 = div_s64(data64, MAX17042_DEFAULT_TASK_PERIOD);
-		val->intval = div_s64(data64, chip->pdata->r_sns);
 		break;
 	case POWER_SUPPLY_PROP_TEMP:
 		ret = max17042_get_temperature(chip, &val->intval);
