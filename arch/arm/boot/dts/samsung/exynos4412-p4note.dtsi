@@ -450,6 +450,7 @@
 	sound: sound {
 		compatible = "samsung,midas-audio";
 		model = "p4note";
+		samsung,stereo-speakers;
 		mic-bias-supply = <&mic_bias_reg>;
 		headset-mic-bias-supply = <&headset_mic_bias_reg>;
 		lineout-sel-gpios = <&gpj1 2 GPIO_ACTIVE_HIGH>;
@@ -902,6 +903,7 @@
 		wlf,micbias-cfg = <0x2F 0x27>;
 		wlf,gpio-cfg = <0x3 0x0 0x0 0x0 0x0 0x0 0x0 0x8000 0x0 0x0 0x0>;
 		wlf,lineout1-feedback;
+		wlf,lineout2-se;
 		wlf,ldo1ena-gpios = <&gpm4 4 GPIO_ACTIVE_HIGH>;
 		wlf,ldo2ena-gpios = <&gpm4 4 GPIO_ACTIVE_HIGH>;
 		wlf,ldoena-always-driven;
