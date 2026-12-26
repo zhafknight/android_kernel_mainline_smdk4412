@@ -10,6 +10,7 @@ Description:
 			"NMEA"		NMEA 0183
 			"SiRF"		SiRF Binary
 			"UBX"		UBX
+			"MEIF"		Broadcom boot protocol
 			======		===========
 
 		Note that also non-"NMEA" type receivers typically support a
