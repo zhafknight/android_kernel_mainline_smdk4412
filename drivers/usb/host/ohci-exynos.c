@@ -8,6 +8,7 @@
 
 #include <linux/clk.h>
 #include <linux/dma-mapping.h>
+#include <linux/extcon.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -32,6 +33,11 @@ struct exynos_ohci_hcd {
 	struct device_node *of_node;
 	struct phy *phy[PHY_NUMBER];
 	bool legacy_phy;
+	bool active;
+	struct usb_hcd *hcd;
+	struct extcon_dev *extcon;
+	struct notifier_block extcon_nb;
+	struct work_struct extcon_work;
 };
 
 static int exynos_ohci_get_phy(struct device *dev,
@@ -118,6 +124,52 @@ static void exynos_ohci_phy_exit(struct device *dev)
 		phy_exit(exynos_ohci->phy[i]);
 }
 
+static void exynos_ohci_extcon_work(struct work_struct *work)
+{
+	struct exynos_ohci_hcd *exynos_ohci =
+		container_of(work, struct exynos_ohci_hcd, extcon_work);
+	struct usb_hcd *hcd = exynos_ohci->hcd;
+	struct device *dev = hcd->self.controller;
+	bool on = extcon_get_state(exynos_ohci->extcon, EXTCON_USB_HOST) > 0;
+	int ret;
+
+	if (on == exynos_ohci->active)
+		return;
+
+	if (!on) {
+		exynos_ohci->active = false;
+		usb_remove_hcd(hcd);
+		exynos_ohci_phy_disable(dev);
+		return;
+	}
+
+	ret = exynos_ohci_phy_enable(dev);
+	if (ret) {
+		dev_err(dev, "Failed to enable USB phy\n");
+		return;
+	}
+
+	ret = usb_add_hcd(hcd, platform_get_irq(to_platform_device(dev), 0),
+			  IRQF_SHARED);
+	if (ret) {
+		dev_err(dev, "Failed to add USB HCD\n");
+		exynos_ohci_phy_disable(dev);
+		return;
+	}
+	exynos_ohci->active = true;
+}
+
+static int exynos_ohci_extcon_notify(struct notifier_block *nb,
+				     unsigned long event, void *ptr)
+{
+	struct exynos_ohci_hcd *exynos_ohci =
+		container_of(nb, struct exynos_ohci_hcd, extcon_nb);
+
+	queue_work(system_freezable_wq, &exynos_ohci->extcon_work);
+
+	return NOTIFY_OK;
+}
+
 static int exynos_ohci_probe(struct platform_device *pdev)
 {
 	struct exynos_ohci_hcd *exynos_ohci;
@@ -174,6 +226,28 @@ static int exynos_ohci_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, hcd);
 
+	exynos_ohci->hcd = hcd;
+	if (of_property_present(pdev->dev.of_node, "extcon")) {
+		exynos_ohci->of_node = pdev->dev.of_node;
+		exynos_ohci->extcon = extcon_get_edev_by_phandle(&pdev->dev, 0);
+		if (IS_ERR(exynos_ohci->extcon)) {
+			err = PTR_ERR(exynos_ohci->extcon);
+			goto fail_io;
+		}
+
+		INIT_WORK(&exynos_ohci->extcon_work, exynos_ohci_extcon_work);
+		exynos_ohci->extcon_nb.notifier_call = exynos_ohci_extcon_notify;
+		err = extcon_register_notifier(exynos_ohci->extcon,
+					       EXTCON_USB_HOST,
+					       &exynos_ohci->extcon_nb);
+		if (err)
+			goto fail_io;
+
+		device_wakeup_enable(hcd->self.controller);
+		queue_work(system_freezable_wq, &exynos_ohci->extcon_work);
+		return 0;
+	}
+
 	err = exynos_ohci_phy_enable(&pdev->dev);
 	if (err) {
 		dev_err(&pdev->dev, "Failed to enable USB phy\n");
@@ -194,6 +268,7 @@ static int exynos_ohci_probe(struct platform_device *pdev)
 		goto fail_add_hcd;
 	}
 	device_wakeup_enable(hcd->self.controller);
+	exynos_ohci->active = true;
 	return 0;
 
 fail_add_hcd:
@@ -210,11 +285,18 @@ static void exynos_ohci_remove(struct platform_device *pdev)
 	struct usb_hcd *hcd = platform_get_drvdata(pdev);
 	struct exynos_ohci_hcd *exynos_ohci = to_exynos_ohci(hcd);
 
+	if (exynos_ohci->extcon) {
+		extcon_unregister_notifier(exynos_ohci->extcon, EXTCON_USB_HOST,
+					   &exynos_ohci->extcon_nb);
+		cancel_work_sync(&exynos_ohci->extcon_work);
+	}
+
 	pdev->dev.of_node = exynos_ohci->of_node;
 
-	usb_remove_hcd(hcd);
-
-	exynos_ohci_phy_disable(&pdev->dev);
+	if (exynos_ohci->active) {
+		usb_remove_hcd(hcd);
+		exynos_ohci_phy_disable(&pdev->dev);
+	}
 	exynos_ohci_phy_exit(&pdev->dev);
 
 	usb_put_hcd(hcd);
@@ -223,8 +305,15 @@ static void exynos_ohci_remove(struct platform_device *pdev)
 static void exynos_ohci_shutdown(struct platform_device *pdev)
 {
 	struct usb_hcd *hcd = platform_get_drvdata(pdev);
+	struct exynos_ohci_hcd *exynos_ohci = to_exynos_ohci(hcd);
 
-	if (hcd->driver->shutdown)
+	if (exynos_ohci->extcon) {
+		extcon_unregister_notifier(exynos_ohci->extcon, EXTCON_USB_HOST,
+					   &exynos_ohci->extcon_nb);
+		cancel_work_sync(&exynos_ohci->extcon_work);
+	}
+
+	if (exynos_ohci->active && hcd->driver->shutdown)
 		hcd->driver->shutdown(hcd);
 }
 
@@ -233,12 +322,15 @@ static int exynos_ohci_suspend(struct device *dev)
 	struct usb_hcd *hcd = dev_get_drvdata(dev);
 	struct exynos_ohci_hcd *exynos_ohci = to_exynos_ohci(hcd);
 	bool do_wakeup = device_may_wakeup(dev);
-	int rc = ohci_suspend(hcd, do_wakeup);
+	int rc;
 
-	if (rc)
-		return rc;
+	if (exynos_ohci->active) {
+		rc = ohci_suspend(hcd, do_wakeup);
+		if (rc)
+			return rc;
 
-	exynos_ohci_phy_disable(dev);
+		exynos_ohci_phy_disable(dev);
+	}
 
 	clk_disable_unprepare(exynos_ohci->clk);
 
@@ -252,6 +344,8 @@ static int exynos_ohci_resume(struct device *dev)
 	int ret;
 
 	clk_prepare_enable(exynos_ohci->clk);
+	if (!exynos_ohci->active)
+		return 0;
 
 	ret = exynos_ohci_phy_enable(dev);
 	if (ret) {
