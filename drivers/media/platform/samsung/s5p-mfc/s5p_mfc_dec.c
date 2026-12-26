@@ -1094,8 +1094,7 @@ static void s5p_mfc_stop_streaming(struct vb2_queue *q)
 		dev->curr_ctx == ctx->num && dev->hw_lock) {
 		ctx->state = MFCINST_ABORT;
 		spin_unlock_irqrestore(&dev->irqlock, flags);
-		s5p_mfc_wait_for_done_ctx(ctx,
-					S5P_MFC_R2H_CMD_FRAME_DONE_RET, 0);
+		s5p_mfc_wait_for_hw_idle(ctx);
 		aborted = 1;
 		spin_lock_irqsave(&dev->irqlock, flags);
 	}

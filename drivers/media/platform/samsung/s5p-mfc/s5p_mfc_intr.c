@@ -48,6 +48,25 @@ void s5p_mfc_clean_dev_int_flags(struct s5p_mfc_dev *dev)
 	dev->int_err = 0;
 }
 
+/*
+ * Wait until the hardware lock is released: either the job in flight
+ * completes, or try_run backs off because the context left RUNNING.
+ */
+int s5p_mfc_wait_for_hw_idle(struct s5p_mfc_ctx *ctx)
+{
+	struct s5p_mfc_dev *dev = ctx->dev;
+	unsigned long timeout = jiffies + msecs_to_jiffies(MFC_INT_TIMEOUT);
+
+	while (test_bit(0, &dev->hw_lock) && dev->curr_ctx == ctx->num) {
+		if (time_after(jiffies, timeout)) {
+			mfc_err("ctx %d: hardware busy timeout\n", ctx->num);
+			return 1;
+		}
+		usleep_range(200, 500);
+	}
+	return 0;
+}
+
 int s5p_mfc_wait_for_done_ctx(struct s5p_mfc_ctx *ctx,
 				    int command, int interrupt)
 {
