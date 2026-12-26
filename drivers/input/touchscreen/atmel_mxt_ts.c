@@ -266,6 +266,7 @@ enum v4l_dbg_inputs {
 enum mxt_suspend_mode {
 	MXT_SUSPEND_DEEP_SLEEP	= 0,
 	MXT_SUSPEND_T9_CTRL	= 1,
+	MXT_SUSPEND_RESET	= 2,
 };
 
 /* Config update context */
@@ -3081,6 +3082,12 @@ static void mxt_start(struct mxt_data *data)
 				MXT_TOUCH_MULTI_T9, MXT_T9_CTRL, 0x83);
 		break;
 
+	case MXT_SUSPEND_RESET:
+		/* mXT1664S fw 1.0 does not resume sensing from deep sleep */
+		mxt_soft_reset(data);
+		mxt_set_t7_power_cfg(data, MXT_POWER_CFG_RUN);
+		break;
+
 	case MXT_SUSPEND_DEEP_SLEEP:
 	default:
 		mxt_set_t7_power_cfg(data, MXT_POWER_CFG_RUN);
@@ -3256,6 +3263,9 @@ static int mxt_probe(struct i2c_client *client)
 	error = mxt_parse_device_properties(data);
 	if (error)
 		return error;
+
+	if (device_property_read_bool(&client->dev, "atmel,reset-on-resume"))
+		data->suspend_mode = MXT_SUSPEND_RESET;
 
 	/*
 	 * VDDA is the analog voltage supply 2.57..3.47 V
