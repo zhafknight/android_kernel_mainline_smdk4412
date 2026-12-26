@@ -54,6 +54,8 @@ properties:
     description: Modem crash dump indication.
     maxItems: 1
 
+  wakeup-source: true
+
   ap-wake-gpios:
     description: GPIO connected to the EINT3 pin
     maxItems: 1

@@ -66,6 +66,7 @@ struct baseband_xmm_data {
 
 	enum ipc_ap_wake_state ap_state;
 
+	int irq;
 	unsigned int reset_delay_ms;
 	unsigned int boot_retries;
 	bool vbat_enabled;
@@ -73,6 +74,7 @@ struct baseband_xmm_data {
 	bool inited;
 	bool link_suspended;
 	bool slave_wake_pending;
+	bool irq_wake;
 };
 
 static struct baseband_xmm_data *xmm_link;
@@ -546,6 +548,7 @@ static int baseband_xmm_probe(struct platform_device *pdev)
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
 		return dev_err_probe(dev, irq, "failed to get IRQ\n");
+	priv->irq = irq;
 
 	/*
 	 * Systems using device tree should set up interrupt via DT,
@@ -581,10 +584,36 @@ static int baseband_xmm_probe(struct platform_device *pdev)
 	priv->powered = false;
 	priv->boot_retries = 0;
 
+	device_init_wakeup(dev, true);
 	WRITE_ONCE(xmm_link, priv);
 
 	return 0;
 }
+
+static int baseband_xmm_suspend(struct device *dev)
+{
+	struct baseband_xmm_data *priv = dev_get_drvdata(dev);
+
+	if (device_may_wakeup(dev) && priv->inited)
+		priv->irq_wake = !enable_irq_wake(priv->irq);
+
+	return 0;
+}
+
+static int baseband_xmm_resume(struct device *dev)
+{
+	struct baseband_xmm_data *priv = dev_get_drvdata(dev);
+
+	if (priv->irq_wake) {
+		disable_irq_wake(priv->irq);
+		priv->irq_wake = false;
+	}
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(baseband_xmm_pm_ops,
+				baseband_xmm_suspend, baseband_xmm_resume);
 
 static void baseband_xmm_remove(struct platform_device *pdev)
 {
@@ -619,6 +648,7 @@ static struct platform_driver baseband_xmm_driver = {
 		.name = "baseband-xmm6260",
 		.of_match_table = baseband_xmm_match,
 		.dev_groups = baseband_xmm_groups,
+		.pm = pm_sleep_ptr(&baseband_xmm_pm_ops),
 	},
 	.probe = baseband_xmm_probe,
 	.remove = baseband_xmm_remove,
