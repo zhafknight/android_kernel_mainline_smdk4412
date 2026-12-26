@@ -9,6 +9,7 @@
  */
 #define pr_fmt(fmt) "%s:%d " fmt, __func__, __LINE__
 
+#include <linux/clk-provider.h>
 #include <linux/device.h>
 #include <linux/debugfs.h>
 #include <linux/delay.h>
@@ -97,17 +98,37 @@ err:
 	return ret;
 }
 
+/*
+ * The ACLK200/ACLK400_MCUISP sub-muxes sit in the ISP power domain and fall
+ * back to FINPLL on every domain power-down, behind the clock core's back.
+ * Bounce through FINPLL so the real parent is written on each power-up.
+ */
+static int fimc_is_set_sub_mux(struct clk *mux, struct clk *div)
+{
+	struct clk_hw *osc_hw = clk_hw_get_parent_by_index(__clk_get_hw(mux), 0);
+	struct clk *osc;
+
+	if (osc_hw) {
+		osc = clk_hw_get_clk(osc_hw, "fimc-is-osc");
+		if (!IS_ERR(osc)) {
+			clk_set_parent(mux, osc);
+			clk_put(osc);
+		}
+	}
+	return clk_set_parent(mux, div);
+}
+
 static int fimc_is_setup_clocks(struct fimc_is *is)
 {
 	int ret;
 
-	ret = clk_set_parent(is->clocks[ISS_CLK_ACLK200],
-					is->clocks[ISS_CLK_ACLK200_DIV]);
+	ret = fimc_is_set_sub_mux(is->clocks[ISS_CLK_ACLK200],
+				  is->clocks[ISS_CLK_ACLK200_DIV]);
 	if (ret < 0)
 		return ret;
 
-	ret = clk_set_parent(is->clocks[ISS_CLK_ACLK400MCUISP],
-					is->clocks[ISS_CLK_ACLK400MCUISP_DIV]);
+	ret = fimc_is_set_sub_mux(is->clocks[ISS_CLK_ACLK400MCUISP],
+				  is->clocks[ISS_CLK_ACLK400MCUISP_DIV]);
 	if (ret < 0)
 		return ret;
 
