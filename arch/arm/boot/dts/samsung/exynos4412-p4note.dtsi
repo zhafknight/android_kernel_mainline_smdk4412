@@ -54,6 +54,7 @@
 
 	chosen {
 		stdout-path = &serial_2;
+		bootargs = "androidboot.hardware=smdk4x12 androidboot.boot_devices=soc/12550000.mmc androidboot.insecure_adb=1 androidboot.init_fatal_reboot_target=recovery firmware_class.path=/vendor/firmware/ printk.devkmsg=on loop.max_part=7 consoleblank=0";
 	};
 
 	firmware@204f000 {
