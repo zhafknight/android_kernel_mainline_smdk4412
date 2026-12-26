@@ -3095,12 +3095,10 @@ brcmf_cfg80211_get_station_ibss(struct brcmf_if *ifp,
 
 	/* Get the current tx rate */
 	err = brcmf_fil_cmd_int_get(ifp, BRCMF_C_GET_RATE, &rate);
-	if (err < 0) {
-		bphy_err(drvr, "BRCMF_C_GET_RATE error (%d)\n", err);
-		return err;
+	if (!err && rate) {
+		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BITRATE);
+		sinfo->txrate.legacy = rate * 5;
 	}
-	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BITRATE);
-	sinfo->txrate.legacy = rate * 5;
 
 	memset(&scbval, 0, sizeof(scbval));
 	err = brcmf_fil_cmd_data_get(ifp, BRCMF_C_GET_RSSI, &scbval,
@@ -3115,18 +3113,16 @@ brcmf_cfg80211_get_station_ibss(struct brcmf_if *ifp,
 
 	err = brcmf_fil_cmd_data_get(ifp, BRCMF_C_GET_GET_PKTCNTS, &pktcnt,
 				     sizeof(pktcnt));
-	if (err) {
-		bphy_err(drvr, "BRCMF_C_GET_GET_PKTCNTS error (%d)\n", err);
-		return err;
+	if (!err) {
+		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_PACKETS) |
+				 BIT_ULL(NL80211_STA_INFO_RX_DROP_MISC) |
+				 BIT_ULL(NL80211_STA_INFO_TX_PACKETS) |
+				 BIT_ULL(NL80211_STA_INFO_TX_FAILED);
+		sinfo->rx_packets = le32_to_cpu(pktcnt.rx_good_pkt);
+		sinfo->rx_dropped_misc = le32_to_cpu(pktcnt.rx_bad_pkt);
+		sinfo->tx_packets = le32_to_cpu(pktcnt.tx_good_pkt);
+		sinfo->tx_failed  = le32_to_cpu(pktcnt.tx_bad_pkt);
 	}
-	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_PACKETS) |
-			 BIT_ULL(NL80211_STA_INFO_RX_DROP_MISC) |
-			 BIT_ULL(NL80211_STA_INFO_TX_PACKETS) |
-			 BIT_ULL(NL80211_STA_INFO_TX_FAILED);
-	sinfo->rx_packets = le32_to_cpu(pktcnt.rx_good_pkt);
-	sinfo->rx_dropped_misc = le32_to_cpu(pktcnt.rx_bad_pkt);
-	sinfo->tx_packets = le32_to_cpu(pktcnt.tx_good_pkt);
-	sinfo->tx_failed  = le32_to_cpu(pktcnt.tx_bad_pkt);
 
 	return 0;
 }
@@ -3167,6 +3163,9 @@ brcmf_cfg80211_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 					       &sta_info_le,
 					       sizeof(sta_info_le));
 		if (err < 0) {
+			if (test_bit(BRCMF_VIF_STATUS_CONNECTED,
+				     &ifp->vif->sme_state))
+				return brcmf_cfg80211_get_station_ibss(ifp, sinfo);
 			bphy_err(drvr, "GET STA INFO failed, %d\n", err);
 			goto done;
 		}
@@ -3248,6 +3247,9 @@ brcmf_cfg80211_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 				brcmf_dbg(CONN, "RSSI %d dBm\n", rssi);
 			}
 		}
+	} else if (test_bit(BRCMF_VIF_STATUS_CONNECTED,
+			    &ifp->vif->sme_state)) {
+		err = brcmf_cfg80211_get_station_ibss(ifp, sinfo);
 	}
 done:
 	brcmf_dbg(TRACE, "Exit\n");
