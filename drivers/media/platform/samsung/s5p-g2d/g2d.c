@@ -16,6 +16,7 @@
 #include <linux/of.h>
 
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
 #include <media/v4l2-mem2mem.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-ioctl.h>
@@ -147,7 +148,35 @@ static void g2d_buf_queue(struct vb2_buffer *vb)
 	v4l2_m2m_buf_queue(ctx->fh.m2m_ctx, vbuf);
 }
 
+static int g2d_start_streaming(struct vb2_queue *vq, unsigned int count)
+{
+	struct g2d_ctx *ctx = vb2_get_drv_priv(vq);
+
+	/* keeps the System MMU translating while the queue is in use */
+	return pm_runtime_resume_and_get(ctx->dev->v4l2_dev.dev);
+}
+
+static void g2d_stop_streaming(struct vb2_queue *vq)
+{
+	struct g2d_ctx *ctx = vb2_get_drv_priv(vq);
+	struct vb2_v4l2_buffer *vbuf;
+
+	for (;;) {
+		if (V4L2_TYPE_IS_OUTPUT(vq->type))
+			vbuf = v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx);
+		else
+			vbuf = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
+		if (!vbuf)
+			break;
+		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
+	}
+
+	pm_runtime_put(ctx->dev->v4l2_dev.dev);
+}
+
 static const struct vb2_ops g2d_qops = {
+	.start_streaming = g2d_start_streaming,
+	.stop_streaming	= g2d_stop_streaming,
 	.queue_setup	= g2d_queue_setup,
 	.buf_prepare	= g2d_buf_prepare,
 	.buf_queue	= g2d_buf_queue,
@@ -722,9 +751,12 @@ static int g2d_probe(struct platform_device *pdev)
 	}
 	dev->variant = (struct g2d_variant *)of_id->data;
 
+	pm_runtime_enable(&pdev->dev);
+
 	ret = video_register_device(vfd, VFL_TYPE_VIDEO, 0);
 	if (ret) {
 		v4l2_err(&dev->v4l2_dev, "Failed to register video device\n");
+		pm_runtime_disable(&pdev->dev);
 		goto free_m2m;
 	}
 	video_set_drvdata(vfd, dev);
@@ -759,6 +791,7 @@ static void g2d_remove(struct platform_device *pdev)
 	v4l2_info(&dev->v4l2_dev, "Removing " G2D_NAME);
 	v4l2_m2m_release(dev->m2m_dev);
 	video_unregister_device(dev->vfd);
+	pm_runtime_disable(&pdev->dev);
 	v4l2_device_unregister(&dev->v4l2_dev);
 	vb2_dma_contig_clear_max_seg_size(&pdev->dev);
 	clk_unprepare(dev->gate);
