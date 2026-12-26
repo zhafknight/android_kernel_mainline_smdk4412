@@ -35,6 +35,8 @@ struct midas_priv {
 	struct iio_channel *adc_headset_detect;
 	unsigned int fll1_rate;
 	unsigned int aif1_rate;
+	unsigned int voice_rate;
+	unsigned int voice_users;
 
 	struct snd_soc_jack headset_jack;
 	bool stereo_speakers;
@@ -258,6 +260,126 @@ static int midas_aif1_hw_params(struct snd_pcm_substream *substream,
 
 static const struct snd_soc_ops midas_aif1_ops = {
 	.hw_params = midas_aif1_hw_params,
+};
+
+/* AIF2 and AIF3 are wired to the modem and to Bluetooth, there is no DMA */
+static const struct snd_pcm_hardware midas_ext_hardware = {
+	.info = SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_BLOCK_TRANSFER,
+	.formats = SNDRV_PCM_FMTBIT_S16_LE,
+	.buffer_bytes_max = 128 * 1024,
+	.period_bytes_min = 4096,
+	.period_bytes_max = 8192,
+	.periods_min = 2,
+	.periods_max = 128,
+};
+
+static int midas_ext_startup(struct snd_pcm_substream *substream)
+{
+	return snd_soc_set_runtime_hwparams(substream, &midas_ext_hardware);
+}
+
+static const struct snd_soc_ops midas_bt_ops = {
+	.startup = midas_ext_startup,
+};
+
+static int midas_voice_startup(struct snd_pcm_substream *substream)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct midas_priv *priv = snd_soc_card_get_drvdata(rtd->card);
+
+	midas_ext_startup(substream);
+
+	/* The codec loses its clocks in system sleep, stay up during calls */
+	if (!priv->voice_users++)
+		pm_stay_awake(rtd->card->dev);
+
+	return 0;
+}
+
+static void midas_voice_stop(struct snd_soc_pcm_runtime *rtd)
+{
+	struct midas_priv *priv = snd_soc_card_get_drvdata(rtd->card);
+	struct snd_soc_dai *aif2_dai = snd_soc_rtd_to_codec(rtd, 0);
+	int ret;
+
+	if (!priv->voice_rate)
+		return;
+
+	ret = snd_soc_dai_set_sysclk(aif2_dai, WM8994_SYSCLK_MCLK2,
+				     MCLK2_RATE, SND_SOC_CLOCK_IN);
+	if (ret < 0)
+		dev_err(rtd->card->dev, "Unable to switch AIF2 to MCLK2: %d\n",
+			ret);
+
+	ret = snd_soc_dai_set_pll(aif2_dai, WM8994_FLL2, 0, 0, 0);
+	if (ret < 0)
+		dev_err(rtd->card->dev, "Unable to stop FLL2: %d\n", ret);
+
+	priv->voice_rate = 0;
+}
+
+static void midas_voice_shutdown(struct snd_pcm_substream *substream)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct midas_priv *priv = snd_soc_card_get_drvdata(rtd->card);
+
+	if (--priv->voice_users)
+		return;
+
+	midas_voice_stop(rtd);
+	pm_relax(rtd->card->dev);
+}
+
+static int midas_voice_hw_params(struct snd_pcm_substream *substream,
+				 struct snd_pcm_hw_params *params)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_card *card = rtd->card;
+	struct midas_priv *priv = snd_soc_card_get_drvdata(card);
+	struct snd_soc_dai *aif2_dai = snd_soc_rtd_to_codec(rtd, 0);
+	unsigned int rate = params_rate(params);
+	int ret;
+
+	if (priv->voice_rate == rate)
+		return 0;
+
+	midas_voice_stop(rtd);
+
+	/* The modem provides BCLK (32 fs) and LRCLK */
+	ret = snd_soc_dai_set_pll(aif2_dai, WM8994_FLL2, WM8994_FLL_SRC_BCLK,
+				  rate * 32, rate * 256);
+	if (ret < 0) {
+		dev_err(card->dev, "Failed to set FLL2 rate: %d\n", ret);
+		return ret;
+	}
+
+	if (!(snd_soc_component_read(aif2_dai->component,
+				     WM8994_INTERRUPT_RAW_STATUS_2) &
+	      WM8994_FLL2_LOCK_STS)) {
+		dev_info(card->dev, "No modem clock, using MCLK1 for FLL2\n");
+		ret = snd_soc_dai_set_pll(aif2_dai, WM8994_FLL2,
+					  WM8994_FLL_SRC_MCLK1, MCLK1_RATE,
+					  rate * 256);
+		if (ret < 0) {
+			dev_err(card->dev, "Failed to set FLL2 rate: %d\n", ret);
+			return ret;
+		}
+	}
+
+	priv->voice_rate = rate;
+
+	ret = snd_soc_dai_set_sysclk(aif2_dai, WM8994_SYSCLK_FLL2, rate * 256,
+				     SND_SOC_CLOCK_IN);
+	if (ret < 0)
+		dev_err(card->dev, "Failed to switch AIF2 to FLL2: %d\n", ret);
+
+	return ret;
+}
+
+static const struct snd_soc_ops midas_voice_ops = {
+	.startup = midas_voice_startup,
+	.shutdown = midas_voice_shutdown,
+	.hw_params = midas_voice_hw_params,
 };
 
 /*
@@ -533,14 +655,12 @@ SND_SOC_DAILINK_DEFS(wm1811_hifi,
 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
 
 SND_SOC_DAILINK_DEFS(wm1811_voice,
-	DAILINK_COMP_ARRAY(COMP_EMPTY()),
-	DAILINK_COMP_ARRAY(COMP_CODEC(NULL, "wm8994-aif2")),
-	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+	DAILINK_COMP_ARRAY(COMP_CPU("Voice call")),
+	DAILINK_COMP_ARRAY(COMP_CODEC(NULL, "wm8994-aif2")));
 
 SND_SOC_DAILINK_DEFS(wm1811_bt,
-	DAILINK_COMP_ARRAY(COMP_EMPTY()),
-	DAILINK_COMP_ARRAY(COMP_CODEC(NULL, "wm8994-aif3")),
-	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+	DAILINK_COMP_ARRAY(COMP_CPU("Bluetooth")),
+	DAILINK_COMP_ARRAY(COMP_CODEC(NULL, "wm8994-aif3")));
 
 static struct snd_soc_dai_link midas_dai[] = {
 	{
@@ -553,11 +673,15 @@ static struct snd_soc_dai_link midas_dai[] = {
 	}, {
 		.name = "WM1811 Voice",
 		.stream_name = "Voice call",
+		.ops = &midas_voice_ops,
+		.dai_fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF |
+			SND_SOC_DAIFMT_CBC_CFC,
 		.ignore_suspend = 1,
 		SND_SOC_DAILINK_REG(wm1811_voice),
 	}, {
 		.name = "WM1811 BT",
 		.stream_name = "Bluetooth",
+		.ops = &midas_bt_ops,
 		.ignore_suspend = 1,
 		SND_SOC_DAILINK_REG(wm1811_bt),
 	},
@@ -599,6 +723,7 @@ static int midas_probe(struct platform_device *pdev)
 
 	snd_soc_card_set_drvdata(card, priv);
 	card->dev = dev;
+	device_init_wakeup(dev, true);
 
 	priv->stereo_speakers = of_property_read_bool(dev->of_node,
 						      "samsung,stereo-speakers");
@@ -742,6 +867,8 @@ static int midas_probe(struct platform_device *pdev)
 
 	for_each_card_prelinks(card, i, dai_link) {
 		dai_link->codecs->of_node = codec_dai_node;
+		if (dai_link->cpus->dai_name)
+			continue;
 		dai_link->cpus->of_node = cpu_dai_node;
 		dai_link->platforms->of_node = cpu_dai_node;
 	}
