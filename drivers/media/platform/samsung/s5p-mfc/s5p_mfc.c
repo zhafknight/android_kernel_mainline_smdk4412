@@ -1226,14 +1226,24 @@ static int s5p_mfc_configure_common_memory(struct s5p_mfc_dev *mfc_dev)
 	if (mfc_mem_size)
 		mem_size = memparse(mfc_mem_size, NULL);
 
+	if (exynos_is_iommu_available(dev) && !IS_MFCV6_PLUS(mfc_dev)) {
+		int ret = exynos_configure_iommu(dev, S5P_MFC_IOMMU_DMA_BASE,
+						 S5P_MFC_IOMMU_DMA_SIZE);
+		if (ret)
+			return ret;
+	}
+
 	mfc_dev->mem_bitmap = bitmap_zalloc(mem_size >> PAGE_SHIFT, GFP_KERNEL);
-	if (!mfc_dev->mem_bitmap)
+	if (!mfc_dev->mem_bitmap) {
+		exynos_unconfigure_iommu(dev);
 		return -ENOMEM;
+	}
 
 	mfc_dev->mem_virt = dma_alloc_coherent(dev, mem_size,
 					       &mfc_dev->mem_base, GFP_KERNEL);
 	if (!mfc_dev->mem_virt) {
 		bitmap_free(mfc_dev->mem_bitmap);
+		exynos_unconfigure_iommu(dev);
 		dev_err(dev, "failed to preallocate %ld MiB for the firmware and context buffers\n",
 			(mem_size / SZ_1M));
 		return -ENOMEM;
@@ -1274,6 +1284,8 @@ static void s5p_mfc_unconfigure_common_memory(struct s5p_mfc_dev *mfc_dev)
 			  mfc_dev->mem_base);
 	bitmap_free(mfc_dev->mem_bitmap);
 	vb2_dma_contig_clear_max_seg_size(dev);
+	if (!IS_MFCV6_PLUS(mfc_dev))
+		exynos_unconfigure_iommu(dev);
 }
 
 static int s5p_mfc_configure_dma_memory(struct s5p_mfc_dev *mfc_dev)
