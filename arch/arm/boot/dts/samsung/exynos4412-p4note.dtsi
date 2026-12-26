@@ -1037,6 +1037,14 @@
 	status = "okay";
 };
 
+&jpeg_codec {
+	status = "okay";
+};
+
+&mfc {
+	status = "okay";
+};
+
 &mshc_0 {
 	broken-cd;
 	non-removable;
