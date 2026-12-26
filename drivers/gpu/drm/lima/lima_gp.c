@@ -188,10 +188,9 @@ static int lima_gp_hard_reset(struct lima_ip *ip)
 
 	gp_write(LIMA_GP_CMD, LIMA_GP_CMD_STOP_BUS);
 	ret = lima_poll_timeout(ip, lima_gp_bus_stop_poll, 10, 100);
-	if (ret) {
+	if (ret)
 		dev_err(dev->dev, "%s bus stop timeout\n", lima_ip_name(ip));
-		return ret;
-	}
+
 	gp_write(LIMA_GP_CMD, LIMA_GP_CMD_RESET);
 	ret = lima_poll_timeout(ip, lima_gp_hard_reset_poll, 10, 100);
 	if (ret) {
