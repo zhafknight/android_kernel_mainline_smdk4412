@@ -462,7 +462,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&lineout_en &headset_detect &headset_key>;
 
-		samsung,audio-routing =
+		audio-routing =
 			"HP", "HPOUT1L",
 			"HP", "HPOUT1R",
 
@@ -483,12 +483,15 @@
 			"IN1LP", "MICBIAS1",
 			"IN1LN", "MICBIAS1",
 			"Main Mic", "MICBIAS1",
+			"IN1LP", "Main Mic",
+			"IN1LN", "Main Mic",
 
 			"IN1RP", "Sub Mic",
 			"IN1RN", "Sub Mic",
 
 			"IN2LP:VXRN", "MICBIAS2",
-			"Headset Mic", "MICBIAS2";
+			"Headset Mic", "MICBIAS2",
+			"IN2LP:VXRN", "Headset Mic";
 
 		cpu {
 			sound-dai = <&i2s0 0>;
