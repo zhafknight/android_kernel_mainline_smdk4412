@@ -26,6 +26,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
+#include <linux/sys_soc.h>
 #include <linux/types.h>
 #include <linux/videodev2.h>
 #include <media/videobuf2-dma-contig.h>
@@ -645,6 +646,11 @@ static irqreturn_t fimc_is_irq_handler(int irq, void *priv)
 	return IRQ_HANDLED;
 }
 
+static const struct soc_device_attribute exynos4412_rev1[] = {
+	{ .soc_id = "EXYNOS4412", .revision = "1*" },
+	{ }
+};
+
 static int fimc_is_hw_open_sensor(struct fimc_is *is,
 				  struct fimc_is_sensor *sensor)
 {
@@ -658,7 +664,7 @@ static int fimc_is_hw_open_sensor(struct fimc_is *is,
 	soe->mclk = 0;
 	soe->mipi_speed	= 0;
 	soe->fast_open_sensor = 0;
-	soe->i2c_sclk = 88000000;
+	soe->i2c_sclk = soc_device_match(exynos4412_rev1) ? 80000000 : 88000000;
 
 	fimc_is_mem_barrier();
 
