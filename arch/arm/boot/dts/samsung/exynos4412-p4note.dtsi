@@ -522,6 +522,23 @@
 		reset-gpios = <&gpm0 4 GPIO_ACTIVE_LOW>;
 		vdda-supply = <&tsp_ldo1_reg>;
 		vdd-supply = <&tsp_ldo3_reg>;
+		atmel,reset-on-resume;
+		atmel,anti-touch-calibration;
+		/* type offset battery charger */
+		atmel,charger-config = /bits/ 8 <
+			7 0 48 255
+			7 1 11 255
+			47 1 35 40
+			55 0 1 0
+			55 1 25 11
+			55 2 7 3
+			56 36 0 3
+			62 1 0 1
+			62 10 5 21
+			62 12 5 21
+			62 19 130 62
+			62 20 12 20
+		>;
 	};
 };
 
