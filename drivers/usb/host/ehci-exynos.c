@@ -17,6 +17,7 @@
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
 #include <linux/usb.h>
+#include <linux/usb/baseband-xmm6260.h>
 #include <linux/usb/hcd.h>
 
 #include "ehci.h"
@@ -37,12 +38,15 @@
 static struct hc_driver __read_mostly exynos_ehci_hc_driver;
 
 #define PHY_NUMBER 3
+#define HSIC0_PORT 2
+#define HSIC_CONNECT_TIMEOUT_MS 300
 
 struct exynos_ehci_hcd {
 	struct clk *clk;
 	struct device_node *of_node;
 	struct phy *phy[PHY_NUMBER];
 	bool legacy_phy;
+	bool hsic_modem;
 #ifdef UGLY_HACK
 	bool power_on;
 #endif
@@ -291,9 +295,17 @@ static int exynos_ehci_probe(struct platform_device *pdev)
 	 * reset with ehci_power, avoiding boot-time HSIC port 2 reset -110
 	 * timeouts while the XMM6260 baseband is uninitialized.
 	 */
-	if (exynos_ehci->phy[1]) {
+	if (exynos_ehci->phy[1] ||
+	    (of_machine_is_compatible("samsung,n8000") &&
+	     of_property_match_string(pdev->dev.of_node, "phy-names", "hsic0") >= 0)) {
 		exynos_ehci->power_on = false;
-		device_create_file(hcd->self.controller, &dev_attr_ehci_power);
+		exynos_ehci->hsic_modem = true;
+		err = device_create_file(hcd->self.controller, &dev_attr_ehci_power);
+		if (err) {
+			exynos_ehci_phy_exit(&pdev->dev);
+			pdev->dev.of_node = exynos_ehci->of_node;
+			goto fail_io;
+		}
 		dev_info(&pdev->dev, "HSIC present: deferring EHCI power-on\n");
 		return 0;
 	}
@@ -379,6 +391,8 @@ static int exynos_ehci_suspend(struct device *dev)
 		if (rc)
 			return rc;
 		exynos_ehci_phy_disable(dev);
+		if (exynos_ehci->hsic_modem)
+			baseband_xmm_link_suspend();
 	}
 #else
 	rc = ehci_suspend(hcd, do_wakeup);
@@ -391,6 +405,34 @@ static int exynos_ehci_suspend(struct device *dev)
 	clk_disable_unprepare(exynos_ehci->clk);
 
 	return rc;
+}
+
+/*
+ * The HSIC link does not survive PHY power down. Restart the controller,
+ * then give the modem time to signal connect before the hub looks at it.
+ */
+static void exynos_ehci_hsic_resume(struct device *dev, struct usb_hcd *hcd)
+{
+	struct ehci_hcd *ehci = hcd_to_ehci(hcd);
+	u32 __iomem *reg = &ehci->regs->port_status[HSIC0_PORT - 1];
+	int i;
+
+	ehci_resume(hcd, true);
+	ehci_writel(ehci, (ehci_readl(ehci, reg) & ~PORT_RWC_BITS) | PORT_POWER,
+		    reg);
+	msleep(20);
+
+	baseband_xmm_link_resume();
+	if (!baseband_xmm_link_alive())
+		return;
+
+	for (i = 0; i < HSIC_CONNECT_TIMEOUT_MS / 10; i++) {
+		if (ehci_readl(ehci, reg) & PORT_CONNECT)
+			return;
+		msleep(10);
+	}
+	dev_warn(dev, "modem did not reconnect, PORTSC %08x\n",
+		 ehci_readl(ehci, reg));
 }
 
 static int exynos_ehci_resume(struct device *dev)
@@ -408,6 +450,9 @@ static int exynos_ehci_resume(struct device *dev)
 		return 0;
 #endif
 
+	if (exynos_ehci->hsic_modem)
+		baseband_xmm_link_prepare_resume();
+
 	ret = exynos_ehci_phy_enable(dev);
 	if (ret) {
 		dev_err(dev, "Failed to enable USB phy\n");
@@ -416,9 +461,14 @@ static int exynos_ehci_resume(struct device *dev)
 	}
 
 	/* DMA burst Enable */
-	writel(EHCI_INSNREG00_ENABLE_DMA_BURST, EHCI_INSNREG00(hcd->regs));
+	writel(EHCI_INSNREG00_ENABLE_DMA_BURST |
+	       (exynos_ehci->hsic_modem ? EHCI_INSNREG00_OHCI_SUSP_LEGACY : 0),
+	       EHCI_INSNREG00(hcd->regs));
 
-	ehci_resume(hcd, false);
+	if (exynos_ehci->hsic_modem)
+		exynos_ehci_hsic_resume(dev, hcd);
+	else
+		ehci_resume(hcd, false);
 	return 0;
 }
 
