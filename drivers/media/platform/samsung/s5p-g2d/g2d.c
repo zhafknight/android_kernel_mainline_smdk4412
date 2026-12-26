@@ -37,6 +37,21 @@ static struct g2d_fmt formats[] = {
 		.hw	= COLOR_MODE(ORDER_XRGB, MODE_XRGB_8888),
 	},
 	{
+		.fourcc	= V4L2_PIX_FMT_XRGB32,
+		.depth	= 32,
+		.hw	= COLOR_MODE(ORDER_XRGB, MODE_XRGB_8888),
+	},
+	{
+		.fourcc	= V4L2_PIX_FMT_RGBX32,
+		.depth	= 32,
+		.hw	= COLOR_MODE(ORDER_XBGR, MODE_XRGB_8888),
+	},
+	{
+		.fourcc	= V4L2_PIX_FMT_RGBA32,
+		.depth	= 32,
+		.hw	= COLOR_MODE(ORDER_XBGR, MODE_XRGB_8888),
+	},
+	{
 		.fourcc	= V4L2_PIX_FMT_RGB565X,
 		.depth	= 16,
 		.hw	= COLOR_MODE(ORDER_XRGB, MODE_RGB_565),
