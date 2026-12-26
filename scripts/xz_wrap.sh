@@ -159,4 +159,8 @@ esac
 # decompression in the preboot code is done in single-call mode.
 # Thus the dictionary size doesn't affect the memory requirements
 # of the preboot decompressor at all.
+if [ -n "$BCJ" ] && ! printf '' | $XZ --check=crc32 $BCJ --lzma2=dict=1MiB >/dev/null 2>&1; then
+	BCJ=
+fi
+
 exec $XZ --check=crc32 --threads=1 $BCJ --lzma2=$LZMA2OPTS,dict=128MiB
