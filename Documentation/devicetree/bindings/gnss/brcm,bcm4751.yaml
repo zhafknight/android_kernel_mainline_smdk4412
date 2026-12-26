@@ -24,12 +24,17 @@ properties:
   compatible:
     enum:
       - brcm,bcm4751
+      - brcm,bcm47511
       - brcm,bcm4752
       - brcm,bcm4753
 
   reg:
     description:
       The I2C Address, not required on UART buses.
+
+  clocks:
+    maxItems: 1
+    description: External 32 kHz reference clock.
 
   vdd-auxin-supply:
     description:

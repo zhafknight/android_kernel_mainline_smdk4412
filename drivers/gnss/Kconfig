@@ -16,6 +16,13 @@ if GNSS
 config GNSS_SERIAL
 	tristate
 
+config GNSS_BCM47511
+	tristate "Broadcom BCM47511 serial GNSS receiver"
+	depends on SERIAL_DEV_BUS && GPIOLIB
+	select GNSS_SERIAL
+	help
+	  Expose the BCM47511 UART and manage its enable, reset and clock.
+
 config GNSS_MTK_SERIAL
 	tristate "Mediatek GNSS receiver support"
 	depends on SERIAL_DEV_BUS
