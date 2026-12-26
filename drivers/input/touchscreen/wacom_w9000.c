@@ -14,6 +14,7 @@
 #include <linux/input.h>
 #include <linux/input/touchscreen.h>
 #include <linux/mutex.h>
+#include <linux/pm_wakeup.h>
 #include <linux/unaligned.h>
 #include <linux/workqueue.h>
 
@@ -25,6 +26,7 @@
 #define CMD_QUERY		0x2a
 
 #define WACOM_INSERT_DEBOUNCE_MS	50
+#define WACOM_WAKE_MS			1000
 
 struct wacom_w9000_variant {
 	const unsigned int cmd_query_num;
@@ -202,10 +204,19 @@ static void wacom_w9000_insert_work(struct work_struct *work)
 {
 	struct wacom_w9000_data *wacom_data =
 		container_of(work, struct wacom_w9000_data, insert_work.work);
+	bool was_inserted;
 
 	guard(mutex)(&wacom_data->power_lock);
 
+	was_inserted = wacom_data->pen_inserted;
 	wacom_w9000_read_insert(wacom_data);
+
+	if (was_inserted && !wacom_data->pen_inserted) {
+		input_report_key(wacom_data->input_dev, KEY_WAKEUP, 1);
+		input_sync(wacom_data->input_dev);
+		input_report_key(wacom_data->input_dev, KEY_WAKEUP, 0);
+		input_sync(wacom_data->input_dev);
+	}
 
 	wacom_w9000_update_power(wacom_data);
 }
@@ -279,6 +290,7 @@ static irqreturn_t wacom_w9000_interrupt_pen_insert(int irq, void *dev_id)
 {
 	struct wacom_w9000_data *wacom_data = dev_id;
 
+	pm_wakeup_event(&wacom_data->client->dev, WACOM_WAKE_MS);
 	mod_delayed_work(system_freezable_wq, &wacom_data->insert_work,
 			 msecs_to_jiffies(WACOM_INSERT_DEBOUNCE_MS));
 
@@ -467,6 +479,11 @@ static int wacom_w9000_probe(struct i2c_client *client)
 		}
 
 		input_set_capability(input_dev, EV_SW, SW_PEN_INSERTED);
+		input_set_capability(input_dev, EV_KEY, KEY_WAKEUP);
+
+		error = devm_device_init_wakeup(dev);
+		if (error)
+			return dev_err_probe(dev, error, "Failed to init wakeup\n");
 	}
 
 	error = input_register_device(wacom_data->input_dev);
@@ -486,12 +503,18 @@ static int wacom_w9000_suspend(struct device *dev)
 		wacom_w9000_update_power(wacom_data);
 	}
 
+	if (wacom_data->pen_inserted_gpio && device_may_wakeup(dev))
+		enable_irq_wake(wacom_data->pen_insert_irq);
+
 	return 0;
 }
 
 static int wacom_w9000_resume(struct device *dev)
 {
 	struct wacom_w9000_data *wacom_data = dev_get_drvdata(dev);
+
+	if (wacom_data->pen_inserted_gpio && device_may_wakeup(dev))
+		disable_irq_wake(wacom_data->pen_insert_irq);
 
 	scoped_guard(mutex, &wacom_data->power_lock)
 		wacom_data->suspended = false;
