@@ -241,6 +241,9 @@ static int samsung_usb2_phy_probe(struct platform_device *pdev)
 						"Failed to register extcon notifier\n");
 					return ret;
 				}
+				samsung_usb2_phy_extcon_notify(&drv->extcon_notify,
+					extcon_get_state(drv->extcon, EXTCON_USB_HOST) > 0,
+					NULL);
 			}
 		}
 	}
