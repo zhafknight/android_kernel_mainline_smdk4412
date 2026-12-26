@@ -1966,6 +1966,10 @@ static void dwc2_hsotg_process_control(struct dwc2_hsotg *hsotg,
 
 			dev_info(hsotg->dev, "new address %d\n", ctrl->wValue);
 
+			usb_gadget_set_state(&hsotg->gadget,
+					     ctrl->wValue ? USB_STATE_ADDRESS :
+					     USB_STATE_DEFAULT);
+
 			ret = dwc2_hsotg_send_reply(hsotg, ep0, NULL, 0);
 			return;
 
@@ -3246,6 +3250,7 @@ static void dwc2_hsotg_irq_enumdone(struct dwc2_hsotg *hsotg)
 	}
 	dev_info(hsotg->dev, "new device is %s\n",
 		 usb_speed_string(hsotg->gadget.speed));
+	usb_gadget_set_state(&hsotg->gadget, USB_STATE_DEFAULT);
 
 	/*
 	 * we should now know the maximum packet size for an
