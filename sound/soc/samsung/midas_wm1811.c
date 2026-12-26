@@ -39,6 +39,7 @@ struct midas_priv {
 	unsigned int voice_users;
 
 	struct snd_soc_jack headset_jack;
+	struct snd_soc_jack hdmi_jack;
 	bool stereo_speakers;
 };
 
@@ -524,6 +525,33 @@ static int midas_set_bias_level(struct snd_soc_card *card,
 	return 0;
 }
 
+static int midas_hdmi_init(struct snd_soc_card *card,
+			   struct snd_soc_pcm_runtime *rtd)
+{
+	struct midas_priv *priv = snd_soc_card_get_drvdata(card);
+	struct snd_soc_dai *hdmi_dai;
+	int ret;
+
+	if (rtd->dai_link->num_codecs < 2)
+		return 0;
+
+	/* HDMI listens on the I2S0 lines, WM1811 is the clock provider */
+	hdmi_dai = snd_soc_rtd_to_codec(rtd, 1);
+	ret = snd_soc_dai_set_fmt(hdmi_dai, SND_SOC_DAIFMT_I2S |
+				  SND_SOC_DAIFMT_NB_NF |
+				  SND_SOC_DAIFMT_CBC_CFC);
+	if (ret < 0)
+		return ret;
+
+	ret = snd_soc_card_jack_new(card, "HDMI", SND_JACK_AVOUT,
+				    &priv->hdmi_jack);
+	if (ret)
+		return ret;
+
+	return snd_soc_component_set_jack(hdmi_dai->component,
+					  &priv->hdmi_jack, NULL);
+}
+
 static int midas_late_probe(struct snd_soc_card *card)
 {
 	struct snd_soc_pcm_runtime *rtd = snd_soc_get_pcm_runtime(card,
@@ -537,6 +565,12 @@ static int midas_late_probe(struct snd_soc_card *card)
 				     SND_SOC_CLOCK_IN);
 	if (ret < 0) {
 		dev_err(aif1_dai->dev, "Failed to switch to MCLK2: %d\n", ret);
+		return ret;
+	}
+
+	ret = midas_hdmi_init(card, rtd);
+	if (ret < 0) {
+		dev_err(card->dev, "Failed to set up HDMI audio: %d\n", ret);
 		return ret;
 	}
 
@@ -651,7 +685,8 @@ static const struct snd_soc_component_driver midas_component = {
 
 SND_SOC_DAILINK_DEFS(wm1811_hifi,
 	DAILINK_COMP_ARRAY(COMP_EMPTY()),
-	DAILINK_COMP_ARRAY(COMP_CODEC(NULL, "wm8994-aif1")),
+	DAILINK_COMP_ARRAY(COMP_CODEC(NULL, "wm8994-aif1"),
+			   COMP_CODEC(NULL, "i2s-hifi")),
 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
 
 SND_SOC_DAILINK_DEFS(wm1811_voice,
@@ -707,6 +742,7 @@ static struct snd_soc_card midas_card = {
 static int midas_probe(struct platform_device *pdev)
 {
 	struct device_node *cpu_dai_node = NULL, *codec_dai_node = NULL;
+	struct device_node *hdmi_dai_node;
 	struct device_node *cpu = NULL, *codec = NULL;
 	struct snd_soc_card *card = &midas_card;
 	struct device *dev = &pdev->dev;
@@ -858,6 +894,7 @@ static int midas_probe(struct platform_device *pdev)
 	}
 
 	codec_dai_node = of_parse_phandle(codec, "sound-dai", 0);
+	hdmi_dai_node = of_parse_phandle(codec, "sound-dai", 1);
 	of_node_put(codec);
 	if (!codec_dai_node) {
 		dev_err(dev, "audio-codec property invalid/missing\n");
@@ -872,6 +909,10 @@ static int midas_probe(struct platform_device *pdev)
 		dai_link->cpus->of_node = cpu_dai_node;
 		dai_link->platforms->of_node = cpu_dai_node;
 	}
+
+	/* HDMI is an optional second listener on AIF1 */
+	midas_dai[0].codecs[1].of_node = hdmi_dai_node;
+	midas_dai[0].num_codecs = hdmi_dai_node ? 2 : 1;
 
 	ret = devm_snd_soc_register_component(dev, &midas_component,
 			midas_ext_dai, ARRAY_SIZE(midas_ext_dai));
@@ -891,6 +932,7 @@ static int midas_probe(struct platform_device *pdev)
 put_codec_dai_node:
 	of_node_put(codec_dai_node);
 put_cpu_dai_node:
+	of_node_put(hdmi_dai_node);
 	of_node_put(cpu_dai_node);
 	return ret;
 }
