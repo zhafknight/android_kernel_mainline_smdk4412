@@ -43,10 +43,14 @@
 #define CFG_CURRENT_LIMIT_DC_MASK		0xf0
 #define CFG_CURRENT_LIMIT_DC_SHIFT		4
 #define CFG_CURRENT_LIMIT_USB_MASK		0x0f
+#define CFG_VARIOUS_FUNC			0x02
+#define CFG_VARIOUS_FUNC_AICL_ENABLE		BIT(4)
 #define CFG_FLOAT_VOLTAGE			0x03
 #define CFG_FLOAT_VOLTAGE_FLOAT_MASK		0x3f
 #define CFG_FLOAT_VOLTAGE_THRESHOLD_MASK	0xc0
 #define CFG_FLOAT_VOLTAGE_THRESHOLD_SHIFT	6
+#define CFG_CHARGE_CONTROL			0x04
+#define CFG_CHARGE_CONTROL_APSD_ENABLE		BIT(2)
 #define CFG_STAT				0x05
 #define CFG_STAT_DISABLED			BIT(5)
 #define CFG_STAT_ACTIVE_HIGH			BIT(7)
@@ -99,6 +103,8 @@
 #define CMD_A_OTG_ENABLED			BIT(4)
 #define CMD_A_ALLOW_WRITE			BIT(7)
 #define CMD_B					0x31
+#define CMD_B_USB_HC_MODE			BIT(0)
+#define CMD_B_USB500_MODE			BIT(1)
 #define CMD_C					0x33
 
 /* Interrupt Status registers */
@@ -172,6 +178,7 @@
  * @use_mains: AC/DC input can be used
  * @use_usb: USB input can be used
  * @use_usb_otg: USB OTG output can be used (not implemented yet)
+ * @usb_hc_mode: use the USB input in high-current mode instead of USB500
  * @enable_control: how charging enable/disable is controlled
  *		    (driver/pin controls)
  * @inok_polarity: polarity of INOK signal which denotes presence of external
@@ -223,6 +230,7 @@ struct smb347_charger {
 	bool			use_mains;
 	bool			use_usb;
 	bool			use_usb_otg;
+	bool			usb_hc_mode;
 	unsigned int		enable_control;
 	unsigned int		inok_polarity;
 };
@@ -735,6 +743,23 @@ static int smb347_hw_init(struct smb347_charger *smb)
 			goto fail;
 	}
 
+	if (smb->usb_hc_mode) {
+		ret = regmap_set_bits(smb->regmap, CFG_VARIOUS_FUNC,
+				      CFG_VARIOUS_FUNC_AICL_ENABLE);
+		if (ret < 0)
+			goto fail;
+
+		ret = regmap_clear_bits(smb->regmap, CFG_CHARGE_CONTROL,
+					CFG_CHARGE_CONTROL_APSD_ENABLE);
+		if (ret < 0)
+			goto fail;
+
+		ret = regmap_set_bits(smb->regmap, CMD_B,
+				      CMD_B_USB_HC_MODE | CMD_B_USB500_MODE);
+		if (ret < 0)
+			goto fail;
+	}
+
 	/*
 	 * If configured by platform data, we enable hardware Auto-OTG
 	 * support for driving VBUS. Otherwise we disable it.
@@ -1211,7 +1236,9 @@ static bool smb347_readable_reg(struct device *dev, unsigned int reg)
 	switch (reg) {
 	case CFG_CHARGE_CURRENT:
 	case CFG_CURRENT_LIMIT:
+	case CFG_VARIOUS_FUNC:
 	case CFG_FLOAT_VOLTAGE:
+	case CFG_CHARGE_CONTROL:
 	case CFG_STAT:
 	case CFG_PIN:
 	case CFG_THERM:
@@ -1266,6 +1293,9 @@ static void smb347_dt_parse_dev_info(struct smb347_charger *smb)
 	smb->use_mains = device_property_read_bool(dev, "summit,enable-mains-charging");
 	smb->use_usb = device_property_read_bool(dev, "summit,enable-usb-charging");
 	smb->use_usb_otg = device_property_read_bool(dev, "summit,enable-otg-charging");
+
+	smb->usb_hc_mode = device_property_read_bool(dev,
+					"summit,usb-high-current-mode");
 
 	/* Select charging control */
 	device_property_read_u32(dev, "summit,enable-charge-control",

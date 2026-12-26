@@ -56,6 +56,10 @@ properties:
   summit,usb-current-limit-microamp:
     description: Maximum input current from USB input (in uA)
 
+  summit,usb-high-current-mode:
+    type: boolean
+    description: Use the USB input in high-current mode instead of USB500
+
   summit,charge-current-compensation-microamp:
     description: Charge current compensation (in uA)
 
