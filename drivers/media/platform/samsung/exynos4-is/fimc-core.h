@@ -491,6 +491,7 @@ struct fimc_ctx {
 	unsigned int		vflip:1;
 	u32			flags;
 	u32			state;
+	u8			ycbcr_enc;
 	struct fimc_dev		*fimc_dev;
 	struct v4l2_fh		fh;
 	struct fimc_ctrls	ctrls;

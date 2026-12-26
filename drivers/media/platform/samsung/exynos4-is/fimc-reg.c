@@ -155,7 +155,8 @@ static void fimc_hw_set_out_dma_size(struct fimc_ctx *ctx)
 
 	/* Select color space conversion equation (HD/SD size).*/
 	cfg = readl(dev->regs + FIMC_REG_CIGCTRL);
-	if (frame->f_width >= 1280) /* HD */
+	if (ctx->ycbcr_enc ? ctx->ycbcr_enc == V4L2_YCBCR_ENC_709 :
+	    frame->f_width >= 1280) /* HD */
 		cfg |= FIMC_REG_CIGCTRL_CSC_ITU601_709;
 	else	/* SD */
 		cfg &= ~FIMC_REG_CIGCTRL_CSC_ITU601_709;

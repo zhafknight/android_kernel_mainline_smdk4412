@@ -342,6 +342,8 @@ static int fimc_m2m_s_fmt_mplane(struct file *file, void *fh,
 	const struct fimc_fmt *fmt;
 	struct vb2_queue *vq;
 	struct fimc_frame *frame;
+	u8 quant = f->fmt.pix_mp.quantization;
+	u8 enc = f->fmt.pix_mp.ycbcr_enc;
 	int ret;
 
 	ret = fimc_try_fmt_mplane(ctx, f);
@@ -366,6 +368,22 @@ static int fimc_m2m_s_fmt_mplane(struct file *file, void *fh,
 		return -EINVAL;
 
 	__set_frame_format(frame, fmt, &f->fmt.pix_mp);
+
+	if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+		if (quant == V4L2_QUANTIZATION_LIM_RANGE)
+			ctx->flags |= FIMC_COLOR_RANGE_NARROW;
+		else
+			ctx->flags &= ~FIMC_COLOR_RANGE_NARROW;
+		f->fmt.pix_mp.quantization = quant == V4L2_QUANTIZATION_LIM_RANGE ?
+			V4L2_QUANTIZATION_LIM_RANGE : V4L2_QUANTIZATION_FULL_RANGE;
+	} else {
+		if (fimc_fmt_is_rgb(fmt->color) ||
+		    (enc != V4L2_YCBCR_ENC_601 && enc != V4L2_YCBCR_ENC_709))
+			enc = V4L2_YCBCR_ENC_DEFAULT;
+		ctx->ycbcr_enc = enc;
+		f->fmt.pix_mp.ycbcr_enc = enc;
+	}
+	fimc_ctx_state_set(FIMC_PARAMS, ctx);
 
 	/* Update RGB Alpha control state and value range */
 	fimc_alpha_ctrl_update(ctx);
