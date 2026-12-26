@@ -444,8 +444,7 @@ static int max17042_get_property(struct power_supply *psy,
 		}
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
-		if (!chip->pdata->enable_current_sense &&
-		    chip->design_cap_uah > 0) {
+		if (chip->design_cap_uah > 0) {
 			val->intval = chip->design_cap_uah;
 			break;
 		}
