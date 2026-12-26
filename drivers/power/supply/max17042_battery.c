@@ -427,7 +427,13 @@ static int max17042_get_property(struct power_supply *psy,
 			ret = regmap_read(map, MAX17042_RepSOC, &data);
 			if (ret < 0)
 				return ret;
-			val->intval = data >> 8;
+			if (chip->design_cap_uah > 0) {
+				int psoc = ((data >> 8) * 100) +
+					   (((data & 0xff) * 100) / 256);
+				val->intval = clamp(psoc / 99, 0, 100);
+			} else {
+				val->intval = clamp_t(int, data >> 8, 0, 100);
+			}
 		} else {
 			int soc_x100;
 
