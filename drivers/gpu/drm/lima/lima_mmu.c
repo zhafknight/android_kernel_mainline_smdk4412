@@ -150,23 +150,35 @@ void lima_mmu_switch_vm(struct lima_ip *ip, struct lima_vm *vm)
 			      !(v & LIMA_MMU_STATUS_STALL_ACTIVE));
 }
 
-void lima_mmu_page_fault_resume(struct lima_ip *ip)
+/*
+ * A core waiting on a page fault can't stop its bus, and so can't be reset.
+ * Complete the access from a dummy page, the job is lost anyway.
+ */
+void lima_mmu_page_fault_release(struct lima_ip *ip)
 {
 	struct lima_device *dev = ip->dev;
-	u32 status = mmu_read(LIMA_MMU_STATUS);
+
+	if (!(mmu_read(LIMA_MMU_STATUS) & LIMA_MMU_STATUS_PAGE_FAULT_ACTIVE))
+		return;
+
+	mmu_write(LIMA_MMU_INT_MASK, 0);
+	mmu_write(LIMA_MMU_DTE_ADDR, dev->fault_dma);
+	mmu_write(LIMA_MMU_COMMAND, LIMA_MMU_COMMAND_ZAP_CACHE);
+	mmu_write(LIMA_MMU_COMMAND, LIMA_MMU_COMMAND_PAGE_FAULT_DONE);
+}
+
+void lima_mmu_reset(struct lima_ip *ip)
+{
+	struct lima_device *dev = ip->dev;
 	u32 v;
 
-	if (status & LIMA_MMU_STATUS_PAGE_FAULT_ACTIVE) {
-		dev_info(dev->dev, "%s resume\n", lima_ip_name(ip));
-
-		mmu_write(LIMA_MMU_INT_MASK, 0);
-		mmu_write(LIMA_MMU_DTE_ADDR, 0xCAFEBABE);
-		lima_mmu_send_command(LIMA_MMU_COMMAND_HARD_RESET,
-				      LIMA_MMU_DTE_ADDR, v, v == 0);
-		mmu_write(LIMA_MMU_INT_MASK, LIMA_MMU_INT_PAGE_FAULT | LIMA_MMU_INT_READ_BUS_ERROR);
-		mmu_write(LIMA_MMU_DTE_ADDR, dev->empty_vm->pd.dma);
-		lima_mmu_send_command(LIMA_MMU_COMMAND_ENABLE_PAGING,
-				      LIMA_MMU_STATUS, v,
-				      v & LIMA_MMU_STATUS_PAGING_ENABLED);
-	}
+	mmu_write(LIMA_MMU_INT_MASK, 0);
+	mmu_write(LIMA_MMU_DTE_ADDR, 0xCAFEBABE);
+	lima_mmu_send_command(LIMA_MMU_COMMAND_HARD_RESET,
+			      LIMA_MMU_DTE_ADDR, v, v == 0);
+	mmu_write(LIMA_MMU_INT_MASK, LIMA_MMU_INT_PAGE_FAULT | LIMA_MMU_INT_READ_BUS_ERROR);
+	mmu_write(LIMA_MMU_DTE_ADDR, dev->empty_vm->pd.dma);
+	lima_mmu_send_command(LIMA_MMU_COMMAND_ENABLE_PAGING,
+			      LIMA_MMU_STATUS, v,
+			      v & LIMA_MMU_STATUS_PAGING_ENABLED);
 }

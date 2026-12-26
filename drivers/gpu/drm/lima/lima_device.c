@@ -17,6 +17,7 @@
 #include "lima_dlbu.h"
 #include "lima_bcast.h"
 #include "lima_vm.h"
+#include "lima_regs.h"
 
 struct lima_ip_desc {
 	char *name;
@@ -352,6 +353,29 @@ static void lima_fini_pp_pipe(struct lima_device *dev)
 	lima_sched_pipe_fini(pipe);
 }
 
+static int lima_init_fault_pages(struct lima_device *ldev)
+{
+	dma_addr_t pt, page;
+	int i;
+
+	ldev->fault_cpu = dmam_alloc_attrs(ldev->dev, 3 * LIMA_PAGE_SIZE,
+					   &ldev->fault_dma,
+					   GFP_KERNEL | __GFP_ZERO,
+					   DMA_ATTR_WRITE_COMBINE);
+	if (!ldev->fault_cpu)
+		return -ENOMEM;
+
+	pt = ldev->fault_dma + LIMA_PAGE_SIZE;
+	page = pt + LIMA_PAGE_SIZE;
+
+	for (i = 0; i < LIMA_PAGE_ENT_NUM; i++) {
+		ldev->fault_cpu[i] = pt | LIMA_VM_FLAG_PRESENT;
+		ldev->fault_cpu[LIMA_PAGE_ENT_NUM + i] = page | LIMA_VM_FLAGS_CACHE;
+	}
+
+	return 0;
+}
+
 int lima_device_init(struct lima_device *ldev)
 {
 	struct platform_device *pdev = to_platform_device(ldev->dev);
@@ -359,6 +383,10 @@ int lima_device_init(struct lima_device *ldev)
 
 	dma_set_coherent_mask(ldev->dev, DMA_BIT_MASK(32));
 	dma_set_max_seg_size(ldev->dev, UINT_MAX);
+
+	err = lima_init_fault_pages(ldev);
+	if (err)
+		return err;
 
 	err = lima_clk_init(ldev);
 	if (err)

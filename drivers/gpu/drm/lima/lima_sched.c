@@ -451,14 +451,13 @@ static enum drm_gpu_sched_stat lima_sched_timedout_job(struct drm_sched_job *job
 	if (lima_max_error_tasks)
 		lima_sched_build_error_task_list(task);
 
+	for (i = 0; i < pipe->num_mmu; i++)
+		lima_mmu_page_fault_release(pipe->mmu[i]);
+
 	pipe->task_error(pipe);
 
-	if (pipe->bcast_mmu)
-		lima_mmu_page_fault_resume(pipe->bcast_mmu);
-	else {
-		for (i = 0; i < pipe->num_mmu; i++)
-			lima_mmu_page_fault_resume(pipe->mmu[i]);
-	}
+	for (i = 0; i < pipe->num_mmu; i++)
+		lima_mmu_reset(pipe->mmu[i]);
 
 	lima_vm_put(pipe->current_vm);
 	pipe->current_vm = NULL;

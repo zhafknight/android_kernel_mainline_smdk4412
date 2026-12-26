@@ -14,6 +14,7 @@ void lima_mmu_fini(struct lima_ip *ip);
 
 void lima_mmu_flush_tlb(struct lima_ip *ip);
 void lima_mmu_switch_vm(struct lima_ip *ip, struct lima_vm *vm);
-void lima_mmu_page_fault_resume(struct lima_ip *ip);
+void lima_mmu_page_fault_release(struct lima_ip *ip);
+void lima_mmu_reset(struct lima_ip *ip);
 
 #endif
