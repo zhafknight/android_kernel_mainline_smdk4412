@@ -316,10 +316,10 @@ static int midas_line_set(struct snd_soc_dapm_widget *w,
 		return 0;
 
 	switch (event) {
-	case SND_SOC_DAPM_PRE_PMU:
+	case SND_SOC_DAPM_POST_PMU:
 		gpiod_set_value_cansleep(priv->gpio_lineout_sel, 1);
 		break;
-	case SND_SOC_DAPM_POST_PMD:
+	case SND_SOC_DAPM_PRE_PMD:
 		gpiod_set_value_cansleep(priv->gpio_lineout_sel, 0);
 		break;
 	}
@@ -598,7 +598,7 @@ static int midas_probe(struct platform_device *pdev)
 				     "Failed to get FM selection GPIO\n");
 
 	priv->gpio_lineout_sel = devm_gpiod_get_optional(dev, "lineout-sel",
-						    GPIOD_OUT_HIGH);
+						    GPIOD_OUT_LOW);
 	if (IS_ERR(priv->gpio_lineout_sel))
 		return dev_err_probe(dev, PTR_ERR(priv->gpio_lineout_sel),
 				     "Failed to get line out selection GPIO\n");
