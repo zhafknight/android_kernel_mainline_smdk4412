@@ -179,6 +179,8 @@ struct sii9234 {
 	struct work_struct extcon_wq;
 	int cable_state;
 	int i2c_error;
+	bool hdtv_adapter;
+	struct delayed_work tmds_work;
 
 	struct mutex lock; /* Protects fields below and device registers */
 	enum sii9234_state state;
@@ -592,6 +594,115 @@ static void sii9234_hw_reset(struct sii9234 *ctx)
 	gpiod_set_value(ctx->gpio_reset, 0);
 }
 
+static void sii9234_hdmi_write_seq(struct sii9234 *ctx, const u8 (*seq)[2],
+				   int n)
+{
+	int i;
+
+	for (i = 0; i < n; i++)
+		hdmi_writeb(ctx, seq[i][0], seq[i][1]);
+}
+
+/*
+ * The 30-pin HDTV adapter has a SiI9290 receiver wired straight to the
+ * transmitter: there is no 1K RGND to discover, bring the link up directly.
+ */
+static int sii9234_hdtv_adapter_init(struct sii9234 *ctx)
+{
+	static const u8 rx_init[][2] = {
+		{ 0x00, 0x00 }, { 0x13, 0x60 }, { 0x14, 0xF0 }, { 0x4B, 0x06 },
+		{ 0x17, 0x07 }, { 0x1A, 0x20 }, { 0x22, 0xE0 }, { 0x23, 0xC0 },
+		{ 0x24, 0xA0 }, { 0x25, 0x80 }, { 0x26, 0x60 }, { 0x27, 0x40 },
+		{ 0x28, 0x20 }, { 0x29, 0x00 }, { 0x4D, 0x02 }, { 0x4C, 0xA0 },
+	};
+	int val;
+
+	tpi_writeb(ctx, TPI_DPD_REG, 0x3F);
+	hdmi_writeb(ctx, 0x11, 0x01);
+	hdmi_writeb(ctx, 0x12, 0x15);
+	mhl_tx_writeb(ctx, 0x08, 0x35);
+	sii9234_hdmi_write_seq(ctx, rx_init, ARRAY_SIZE(rx_init));
+	mhl_tx_writeb(ctx, 0x80, 0x34);
+	hdmi_writeb(ctx, 0x31, 0x0B);
+	hdmi_writeb(ctx, 0x45, 0x06);
+	mhl_tx_writeb(ctx, 0xA0, 0xD0);
+	mhl_tx_writeb(ctx, 0xA1, 0xFC);
+	mhl_tx_writeb(ctx, 0xA3, 0xC0);
+	mhl_tx_writeb(ctx, 0xA6, 0x00);
+	mhl_tx_writeb(ctx, 0x2B, 0x01);
+
+	mhl_tx_writebm(ctx, MHL_TX_DISC_CTRL1_REG, BIT(3), BIT(3) | BIT(2));
+	mhl_tx_writeb(ctx, 0x91, 0xE5);
+	mhl_tx_writeb(ctx, 0x94, 0x66);
+	cbus_writebm(ctx, 0x31, 0x0C, 0x0C);
+	mhl_tx_writeb(ctx, 0xA5, 0x80);
+	mhl_tx_writeb(ctx, 0x95, 0x31);
+	mhl_tx_writeb(ctx, 0x96, 0x22);
+	mhl_tx_writebm(ctx, MHL_TX_DISC_CTRL6_REG, BIT(6), BIT(6));
+	mhl_tx_writeb(ctx, 0x92, 0x46);
+	mhl_tx_writeb(ctx, 0x93, 0xDC);
+	mhl_tx_writebm(ctx, MHL_TX_INT_CTRL_REG, 0, BIT(2) | BIT(1));
+	msleep(25);
+	mhl_tx_writebm(ctx, MHL_TX_DISC_CTRL6_REG, 0, USB_ID_OVR);
+	mhl_tx_writeb(ctx, 0x90, 0x27);
+
+	cbus_writeb(ctx, 0x1F, 0x02);
+	cbus_writeb(ctx, 0x07, 0x36);
+	cbus_writeb(ctx, 0x40, 0x03);
+	cbus_writeb(ctx, 0x42, 0x06);
+	cbus_writeb(ctx, 0x36, 0x0C);
+	cbus_writeb(ctx, 0x3D, 0xFD);
+	cbus_writeb(ctx, 0x1C, 0x00);
+	cbus_writeb(ctx, 0x44, 0x00);
+	mhl_tx_writeb(ctx, 0x05, 0x04);
+	mhl_tx_writeb(ctx, 0x0D, 0x1C);
+
+	/* indexed TPI access: interrupts, then receiver connected */
+	mhl_tx_writeb(ctx, 0xC7, 0x00);
+	mhl_tx_writeb(ctx, 0xBC, 0x01);
+	mhl_tx_writeb(ctx, 0xBD, 0x78);
+	mhl_tx_writeb(ctx, 0xBE, 0x01);
+	mhl_tx_writeb(ctx, 0xBC, 0x01);
+	mhl_tx_writeb(ctx, 0xBD, 0xA0);
+	mhl_tx_writeb(ctx, 0xBE, 0x10);
+	cbus_writeb(ctx, 0x07, 0x3E);
+	cbus_writeb(ctx, 0x47, 0x03);
+	cbus_writeb(ctx, 0x21, 0x01);
+
+	sii9234_tmds_control(ctx, true);
+	mhl_tx_writebm(ctx, 0x1E, 0, BIT(1) | BIT(0));
+
+	mhl_tx_writeb(ctx, 0xBC, 0x01);
+	mhl_tx_writeb(ctx, 0xBD, 0xA0);
+	val = mhl_tx_readb(ctx, 0xBE);
+	if (val >= 0 && (val & (BIT(7) | BIT(6)))) {
+		mhl_tx_writeb(ctx, 0xBC, 0x01);
+		mhl_tx_writeb(ctx, 0xBD, 0x05);
+		mhl_tx_writeb(ctx, 0xBE, 0x14);
+		usleep_range(1000, 2000);
+		mhl_tx_writeb(ctx, 0xBC, 0x01);
+		mhl_tx_writeb(ctx, 0xBD, 0x05);
+		mhl_tx_writeb(ctx, 0xBE, 0x04);
+	}
+
+	return sii9234_clear_error(ctx);
+}
+
+/* The transmitter has to relock once the HDMI core outputs a stable clock */
+static void sii9234_tmds_work(struct work_struct *work)
+{
+	struct sii9234 *ctx = container_of(to_delayed_work(work),
+					   struct sii9234, tmds_work);
+
+	mutex_lock(&ctx->lock);
+	if (ctx->state == ST_MHL_ESTABLISHED) {
+		sii9234_tmds_control(ctx, false);
+		sii9234_tmds_control(ctx, true);
+		sii9234_clear_error(ctx);
+	}
+	mutex_unlock(&ctx->lock);
+}
+
 static void sii9234_cable_in(struct sii9234 *ctx)
 {
 	int ret;
@@ -610,6 +721,17 @@ static void sii9234_cable_in(struct sii9234 *ctx)
 	}
 
 	sii9234_hw_reset(ctx);
+	if (ctx->hdtv_adapter) {
+		ret = sii9234_hdtv_adapter_init(ctx);
+		if (ret < 0) {
+			dev_err(ctx->dev, "HDTV adapter init failed: %d\n", ret);
+			sii9234_hw_off(ctx);
+			goto unlock;
+		}
+		ctx->state = ST_MHL_ESTABLISHED;
+		goto unlock;
+	}
+
 	sii9234_goto_d3(ctx);
 	/* To avoid irq storm, when hw is in meta state */
 	enable_irq(to_i2c_client(ctx->dev)->irq);
@@ -626,8 +748,10 @@ static void sii9234_cable_out(struct sii9234 *ctx)
 		goto unlock;
 
 	dev_info(ctx->dev, "MHL cable detached\n");
-	disable_irq(to_i2c_client(ctx->dev)->irq);
+	if (!ctx->hdtv_adapter)
+		disable_irq(to_i2c_client(ctx->dev)->irq);
 	tpi_writeb(ctx, TPI_DPD_REG, 0);
+	sii9234_clear_error(ctx);
 	/* Turn on&off hpd feature for only QCT HDMI */
 	sii9234_hw_off(ctx);
 	if (ctx->gpio_mhl_sel)
@@ -971,7 +1095,17 @@ static enum drm_mode_status sii9234_mode_valid(struct drm_bridge *bridge,
 	return MODE_OK;
 }
 
+static void sii9234_enable(struct drm_bridge *bridge)
+{
+	struct sii9234 *ctx = container_of(bridge, struct sii9234, bridge);
+
+	if (ctx->hdtv_adapter)
+		mod_delayed_work(system_percpu_wq, &ctx->tmds_work,
+				 msecs_to_jiffies(80));
+}
+
 static const struct drm_bridge_funcs sii9234_bridge_funcs = {
+	.enable = sii9234_enable,
 	.mode_valid = sii9234_mode_valid,
 };
 
@@ -989,6 +1123,9 @@ static int sii9234_probe(struct i2c_client *client)
 
 	ctx->dev = dev;
 	mutex_init(&ctx->lock);
+	INIT_DELAYED_WORK(&ctx->tmds_work, sii9234_tmds_work);
+	ctx->hdtv_adapter = of_property_read_bool(dev->of_node,
+						  "samsung,hdtv-adapter");
 
 	if (!i2c_check_functionality(adapter, I2C_FUNC_SMBUS_BYTE_DATA)) {
 		dev_err(dev, "I2C adapter lacks SMBUS feature\n");
