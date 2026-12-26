@@ -678,7 +678,8 @@ static int fimc_is_hw_open_sensor(struct fimc_is *is,
 	mcuctl_write(is->sensor_index, is, MCUCTL_REG_ISSR(1));
 	mcuctl_write(sensor->drvdata->id, is, MCUCTL_REG_ISSR(2));
 	mcuctl_write(sensor->i2c_bus, is, MCUCTL_REG_ISSR(3));
-	mcuctl_write(is->is_dma_p_region, is, MCUCTL_REG_ISSR(4));
+	mcuctl_write(is->is_dma_p_region + offsetof(struct is_region, shared),
+		     is, MCUCTL_REG_ISSR(4));
 
 	fimc_is_hw_set_intgr0_gd0(is);
 
