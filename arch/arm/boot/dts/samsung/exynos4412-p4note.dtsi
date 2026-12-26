@@ -104,35 +104,36 @@
 		};
 	};
 
-	voltage-regulator-1 {
+	tsp_ldo1_reg: voltage-regulator-1 {
 		compatible = "regulator-fixed";
 		regulator-name = "TSP_LDO1";
 		pinctrl-names = "default";
 		pinctrl-0 = <&tsp_reg_gpio_1>;
 		gpios = <&gpm4 5 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
-		regulator-always-on;
+		regulator-boot-on;
 	};
 
-	voltage-regulator-2 {
+	tsp_ldo2_reg: voltage-regulator-2 {
 		compatible = "regulator-fixed";
 		regulator-name = "TSP_LDO2";
 		pinctrl-names = "default";
 		pinctrl-0 = <&tsp_reg_gpio_2>;
 		gpios = <&gpb 5 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
-		regulator-always-on;
+		regulator-boot-on;
 	};
 
-	voltage-regulator-3 {
+	tsp_ldo3_reg: voltage-regulator-3 {
 		compatible = "regulator-fixed";
 		regulator-name = "TSP_LDO3";
 		pinctrl-names = "default";
 		pinctrl-0 = <&tsp_reg_gpio_3>;
 		gpios = <&gpb 7 GPIO_ACTIVE_HIGH>;
+		vin-supply = <&tsp_ldo2_reg>;
 		startup-delay-us = <20000>;
 		enable-active-high;
-		regulator-always-on;
+		regulator-boot-on;
 	};
 
 	panel_vdd: voltage-regulator-4 {
@@ -519,6 +520,8 @@
 		interrupt-parent = <&gpm2>;
 		interrupts = <3 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&gpm0 4 GPIO_ACTIVE_LOW>;
+		vdda-supply = <&tsp_ldo1_reg>;
+		vdd-supply = <&tsp_ldo3_reg>;
 	};
 };
 
