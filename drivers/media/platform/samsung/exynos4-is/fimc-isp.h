@@ -176,6 +176,7 @@ struct fimc_isp {
 
 	unsigned int			cac_margin_x;
 	unsigned int			cac_margin_y;
+	unsigned int			fps;
 
 	unsigned long			state;
 

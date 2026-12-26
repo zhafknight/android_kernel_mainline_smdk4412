@@ -249,6 +249,48 @@ static int fimc_isp_subdev_set_fmt(struct v4l2_subdev *sd,
 	return ret;
 }
 
+static int fimc_isp_subdev_get_frame_interval(struct v4l2_subdev *sd,
+				struct v4l2_subdev_state *sd_state,
+				struct v4l2_subdev_frame_interval *fi)
+{
+	struct fimc_isp *isp = v4l2_get_subdevdata(sd);
+
+	if (fi->which != V4L2_SUBDEV_FORMAT_ACTIVE)
+		return -EINVAL;
+	fi->interval.numerator = isp->fps ? 1 : 0;
+	fi->interval.denominator = isp->fps;
+	return 0;
+}
+
+static int fimc_isp_subdev_set_frame_interval(struct v4l2_subdev *sd,
+				struct v4l2_subdev_state *sd_state,
+				struct v4l2_subdev_frame_interval *fi)
+{
+	struct fimc_isp *isp = v4l2_get_subdevdata(sd);
+	struct fimc_is *is = fimc_isp_to_is(isp);
+	unsigned int fps = 0;
+
+	if (fi->which != V4L2_SUBDEV_FORMAT_ACTIVE)
+		return -EINVAL;
+	if (fi->interval.numerator && fi->interval.denominator)
+		fps = clamp_t(unsigned int, fi->interval.denominator /
+			      fi->interval.numerator, 1, 30);
+
+	mutex_lock(&isp->subdev_lock);
+	if (media_entity_is_streaming(&sd->entity)) {
+		mutex_unlock(&isp->subdev_lock);
+		return -EBUSY;
+	}
+	isp->fps = fps;
+	if (test_bit(IS_ST_INIT_DONE, &is->state))
+		__is_set_sensor(is, fps);
+	mutex_unlock(&isp->subdev_lock);
+
+	fi->interval.numerator = fps ? 1 : 0;
+	fi->interval.denominator = fps;
+	return 0;
+}
+
 static int fimc_isp_subdev_s_stream(struct v4l2_subdev *sd, int on)
 {
 	struct fimc_isp *isp = v4l2_get_subdevdata(sd);
@@ -423,6 +465,8 @@ static const struct v4l2_subdev_pad_ops fimc_is_subdev_pad_ops = {
 	.enum_mbus_code = fimc_is_subdev_enum_mbus_code,
 	.get_fmt = fimc_isp_subdev_get_fmt,
 	.set_fmt = fimc_isp_subdev_set_fmt,
+	.get_frame_interval = fimc_isp_subdev_get_frame_interval,
+	.set_frame_interval = fimc_isp_subdev_set_frame_interval,
 };
 
 static const struct v4l2_subdev_video_ops fimc_is_subdev_video_ops = {

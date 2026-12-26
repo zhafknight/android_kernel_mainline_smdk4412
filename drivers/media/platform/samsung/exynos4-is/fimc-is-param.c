@@ -803,7 +803,7 @@ void fimc_is_set_initial_params(struct fimc_is *is)
 	/* Sensor */
 	if (!test_bit(PARAM_SENSOR_FRAME_RATE, p_index)) {
 		if (is->config_index == 0)
-			__is_set_sensor(is, 0);
+			__is_set_sensor(is, is->isp.fps);
 	}
 
 	/* DRC */
