@@ -281,7 +281,8 @@ static int wm8994_set_pdata_from_of(struct wm8994 *wm8994)
 	pdata->lineout1_diff = !of_property_read_bool(np, "wlf,lineout1-se");
 	pdata->lineout2_diff = !of_property_read_bool(np, "wlf,lineout2-se");
 	pdata->lineout1fb = of_property_read_bool(np, "wlf,lineout1-feedback");
-	pdata->lineout2fb = of_property_read_bool(np, "wlf,lineout2-feedback") ||
+	pdata->lineout2fb = of_property_read_bool(np, "wlf,lineout2-feedback");
+	pdata->ldo_ena_always_driven =
 		of_property_read_bool(np, "wlf,ldoena-always-driven");
 
 	pdata->spkmode_pu = of_property_read_bool(np, "wlf,spkmode-pu");
