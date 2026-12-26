@@ -5,6 +5,7 @@
  */
 
 #include <linux/array_size.h>
+#include <linux/clk.h>
 #include <linux/devm-helpers.h>
 #include <linux/delay.h>
 #include <linux/device.h>
@@ -351,6 +352,7 @@ static int baseband_xmm_probe(struct platform_device *pdev)
 {
 	struct baseband_xmm_data *priv;
 	struct device *dev = &pdev->dev;
+	struct clk *clk;
 	unsigned long irqflags;
 	int irq, ret;
 
@@ -361,6 +363,11 @@ static int baseband_xmm_probe(struct platform_device *pdev)
 	priv->dev = dev;
 	priv->reset_delay_ms = (uintptr_t)device_get_match_data(dev);
 	platform_set_drvdata(pdev, priv);
+
+	clk = devm_clk_get_optional_enabled(dev, NULL);
+	if (IS_ERR(clk))
+		return dev_err_probe(dev, PTR_ERR(clk),
+				     "failed to get clock\n");
 
 	priv->vbat_supply = devm_regulator_get(dev, "vbat");
 	if (IS_ERR(priv->vbat_supply))
