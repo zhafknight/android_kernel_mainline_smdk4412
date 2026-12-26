@@ -3716,7 +3716,46 @@ static struct target_type crypt_target = {
 	.iterate_devices = crypt_iterate_devices,
 	.io_hints = crypt_io_hints,
 };
-module_dm(crypt);
+
+/* Android's dm-default-key: same table syntax and on-disk format as dm-crypt */
+static struct target_type default_key_target = {
+	.name   = "default-key",
+	.version = {2, 1, 0},
+	.module = THIS_MODULE,
+	.ctr    = crypt_ctr,
+	.dtr    = crypt_dtr,
+	.features = DM_TARGET_ZONED_HM | DM_TARGET_ATOMIC_WRITES,
+	.report_zones = crypt_report_zones,
+	.map    = crypt_map,
+	.status = crypt_status,
+	.postsuspend = crypt_postsuspend,
+	.preresume = crypt_preresume,
+	.resume = crypt_resume,
+	.iterate_devices = crypt_iterate_devices,
+	.io_hints = crypt_io_hints,
+};
+
+static int __init dm_crypt_init(void)
+{
+	int ret = dm_register_target(&crypt_target);
+
+	if (ret)
+		return ret;
+
+	ret = dm_register_target(&default_key_target);
+	if (ret)
+		dm_unregister_target(&crypt_target);
+	return ret;
+}
+
+static void __exit dm_crypt_exit(void)
+{
+	dm_unregister_target(&default_key_target);
+	dm_unregister_target(&crypt_target);
+}
+
+module_init(dm_crypt_init);
+module_exit(dm_crypt_exit);
 
 MODULE_AUTHOR("Jana Saout <jana@saout.de>");
 MODULE_DESCRIPTION(DM_NAME " target for transparent encryption / decryption");
