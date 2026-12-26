@@ -74,6 +74,8 @@
 #define MXT_SPT_DIGITIZER_T43		43
 #define MXT_SPT_MESSAGECOUNT_T44	44
 #define MXT_SPT_CTECONFIG_T46		46
+#define MXT_PROCI_EXTRATOUCHSCREENDATA_T57 57
+#define MXT_SPT_TIMER_T61		61
 #define MXT_SPT_DYNAMICCONFIGURATIONCONTAINER_T71 71
 #define MXT_TOUCH_MULTITOUCHSCREEN_T100 100
 
@@ -338,6 +340,18 @@ struct mxt_data {
 	u8 T97_reportid_max;
 	u8 T100_reportid_min;
 	u8 T100_reportid_max;
+	u16 T8_address;
+	u8 T57_reportid_min;
+	u8 T57_reportid_max;
+	u16 T61_address;
+	u8 T61_reportid_min;
+	u8 T61_reportid_max;
+
+	/* anti-touch calibration check */
+	bool atch_cal;
+	bool atch_check;
+	bool atch_timer;
+	bool cal_good;
 
 	/* for fw update in bootloader */
 	struct completion bl_completion;
@@ -762,6 +776,86 @@ mxt_get_object(struct mxt_data *data, u8 type)
 	return NULL;
 }
 
+#define MXT_T8_TCHAUTOCAL	4
+#define MXT_T61_CMD_START	1
+#define MXT_T61_CMD_STOP	2
+
+static void mxt_calibrate(struct mxt_data *data)
+{
+	mxt_write_reg(data->client, data->T6_address + MXT_COMMAND_CALIBRATE, 1);
+}
+
+static void mxt_t61_timer(struct mxt_data *data, u8 cmd, u16 ms)
+{
+	u8 buf[5] = { 0x03, cmd, 0, ms & 0xff, ms >> 8 };
+
+	if (data->T61_address)
+		__mxt_write_reg(data->client, data->T61_address,
+				sizeof(buf), buf);
+}
+
+static void mxt_t8_autocal(struct mxt_data *data, u8 val)
+{
+	if (data->T8_address)
+		mxt_write_reg(data->client,
+			      data->T8_address + MXT_T8_TCHAUTOCAL, val);
+}
+
+static void mxt_atch_restart(struct mxt_data *data)
+{
+	data->atch_check = true;
+	data->atch_timer = false;
+	data->cal_good = false;
+	mxt_t61_timer(data, MXT_T61_CMD_STOP, 0);
+}
+
+static void mxt_proc_t57_message(struct mxt_data *data, u8 *msg)
+{
+	int tch = get_unaligned_le16(&msg[3]);
+	int atch = get_unaligned_le16(&msg[5]);
+
+	if (data->atch_check) {
+		if (tch) {
+			if (!data->atch_timer) {
+				mxt_t61_timer(data, MXT_T61_CMD_START, 3000);
+				data->atch_timer = true;
+			}
+			if (tch <= 2)
+				mxt_t8_autocal(data, 5);
+			if (atch > 5 && atch > tch)
+				mxt_calibrate(data);
+		} else if (atch) {
+			mxt_calibrate(data);
+		}
+	}
+
+	if (data->cal_good) {
+		if (tch) {
+			if ((atch - tch > 8 && tch < 35) ||
+			    (tch - atch >= 40 && atch > 4))
+				mxt_calibrate(data);
+		} else if (atch) {
+			mxt_calibrate(data);
+		}
+	}
+}
+
+static void mxt_proc_t61_message(struct mxt_data *data, u8 *msg)
+{
+	if ((msg[1] & 0xa0) != 0xa0)
+		return;
+
+	data->cal_good = false;
+
+	if (data->atch_check) {
+		data->atch_check = false;
+		data->atch_timer = false;
+		mxt_t8_autocal(data, 0);
+		data->cal_good = true;
+		mxt_t61_timer(data, MXT_T61_CMD_START, 10000);
+	}
+}
+
 static void mxt_proc_t6_messages(struct mxt_data *data, u8 *msg)
 {
 	struct device *dev = &data->client->dev;
@@ -778,6 +872,9 @@ static void mxt_proc_t6_messages(struct mxt_data *data, u8 *msg)
 	/* Detect reset */
 	if (status & MXT_T6_STATUS_RESET)
 		complete(&data->reset_completion);
+
+	if ((status & MXT_T6_STATUS_CAL) && data->atch_cal)
+		mxt_atch_restart(data);
 
 	/* Output debug if status has changed */
 	if (status != data->t6_status)
@@ -1054,6 +1151,14 @@ static int mxt_proc_message(struct mxt_data *data, u8 *message)
 	} else if (report_id == data->T19_reportid) {
 		mxt_input_button(data, message);
 		data->update_input = true;
+	} else if (data->atch_cal && data->T57_reportid_min &&
+		   report_id >= data->T57_reportid_min &&
+		   report_id <= data->T57_reportid_max) {
+		mxt_proc_t57_message(data, message);
+	} else if (data->atch_cal && data->T61_reportid_min &&
+		   report_id >= data->T61_reportid_min &&
+		   report_id <= data->T61_reportid_max) {
+		mxt_proc_t61_message(data, message);
 	} else {
 		mxt_dump_message(data, message);
 	}
@@ -1722,6 +1827,12 @@ static void mxt_free_object_table(struct mxt_data *data)
 	data->T97_reportid_min = 0;
 	data->T97_reportid_max = 0;
 	data->T100_reportid_min = 0;
+	data->T8_address = 0;
+	data->T57_reportid_min = 0;
+	data->T57_reportid_max = 0;
+	data->T61_address = 0;
+	data->T61_reportid_min = 0;
+	data->T61_reportid_max = 0;
 	data->T100_reportid_max = 0;
 	data->max_reportid = 0;
 }
@@ -1781,6 +1892,18 @@ static int mxt_parse_object_table(struct mxt_data *data,
 			break;
 		case MXT_GEN_POWER_T7:
 			data->T7_address = object->start_address;
+			break;
+		case MXT_GEN_ACQUIRE_T8:
+			data->T8_address = object->start_address;
+			break;
+		case MXT_PROCI_EXTRATOUCHSCREENDATA_T57:
+			data->T57_reportid_min = min_id;
+			data->T57_reportid_max = max_id;
+			break;
+		case MXT_SPT_TIMER_T61:
+			data->T61_address = object->start_address;
+			data->T61_reportid_min = min_id;
+			data->T61_reportid_max = max_id;
 			break;
 		case MXT_SPT_DYNAMICCONFIGURATIONCONTAINER_T71:
 			data->T71_address = object->start_address;
@@ -3100,6 +3223,9 @@ static void mxt_start(struct mxt_data *data)
 
 static void mxt_stop(struct mxt_data *data)
 {
+	data->atch_check = false;
+	data->cal_good = false;
+
 	switch (data->suspend_mode) {
 	case MXT_SUSPEND_T9_CTRL:
 		/* Touch disable */
@@ -3266,6 +3392,9 @@ static int mxt_probe(struct i2c_client *client)
 
 	if (device_property_read_bool(&client->dev, "atmel,reset-on-resume"))
 		data->suspend_mode = MXT_SUSPEND_RESET;
+
+	data->atch_cal = device_property_read_bool(&client->dev,
+					"atmel,anti-touch-calibration");
 
 	/*
 	 * VDDA is the analog voltage supply 2.57..3.47 V
