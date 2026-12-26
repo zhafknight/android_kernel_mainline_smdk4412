@@ -946,7 +946,7 @@ static int __video_try_or_set_format(struct fimc_dev *fimc,
 	}
 
 	/* Try to match format at the host and the sensor */
-	if (!vc->user_subdev_api) {
+	if (!vc->user_subdev_api && !try) {
 		struct v4l2_mbus_framefmt mbus_fmt;
 		struct v4l2_mbus_framefmt *mf;
 
@@ -957,7 +957,7 @@ static int __video_try_or_set_format(struct fimc_dev *fimc,
 		mf->height = pix->height;
 
 		fimc_md_graph_lock(ve);
-		ret = fimc_pipeline_try_format(ctx, mf, inp_fmt, try);
+		ret = fimc_pipeline_try_format(ctx, mf, inp_fmt, true);
 		fimc_md_graph_unlock(ve);
 
 		if (ret < 0)
