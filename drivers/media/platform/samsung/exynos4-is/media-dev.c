@@ -1245,9 +1245,9 @@ static ssize_t subdev_conf_mode_store(struct device *dev,
 	bool subdev_api;
 	int i;
 
-	if (!strcmp(buf, "vid-dev\n"))
+	if (sysfs_streq(buf, "vid-dev"))
 		subdev_api = false;
-	else if (!strcmp(buf, "sub-dev\n"))
+	else if (sysfs_streq(buf, "sub-dev"))
 		subdev_api = true;
 	else
 		return count;
