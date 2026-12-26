@@ -15,6 +15,7 @@ struct gnss_serial {
 	struct serdev_device *serdev;
 	struct gnss_device *gdev;
 	speed_t	speed;
+	bool flow_control;
 	const struct gnss_serial_ops *ops;
 	unsigned long drvdata[];
 };

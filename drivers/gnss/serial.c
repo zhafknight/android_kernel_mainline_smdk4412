@@ -30,7 +30,7 @@ static int gnss_serial_open(struct gnss_device *gdev)
 		return ret;
 
 	serdev_device_set_baudrate(serdev, gserial->speed);
-	serdev_device_set_flow_control(serdev, false);
+	serdev_device_set_flow_control(serdev, gserial->flow_control);
 
 	ret = pm_runtime_get_sync(&serdev->dev);
 	if (ret < 0) {
