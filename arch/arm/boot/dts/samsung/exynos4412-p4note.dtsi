@@ -165,6 +165,15 @@
 		regulator-always-on;
 	};
 
+	hdmi_en_reg: voltage-regulator-hdmi {
+		compatible = "regulator-fixed";
+		regulator-name = "HDMI_EN";
+		pinctrl-names = "default";
+		pinctrl-0 = <&hdmi_en>;
+		gpios = <&gpl0 4 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
 	wlan_pwrseq: sdhci3-pwrseq {
 		compatible = "mmc-pwrseq-simple";
 		reset-gpios = <&gpm3 5 GPIO_ACTIVE_LOW>;
@@ -649,6 +658,17 @@
 	status = "okay";
 };
 
+&hdmi {
+	hpd-gpios = <&gpx3 7 GPIO_ACTIVE_HIGH>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&hdmi_hpd>;
+	vdd-supply = <&ldo8_reg>;
+	vdd_osc-supply = <&ldo10_reg>;
+	vdd_pll-supply = <&ldo8_reg>;
+	ddc = <&i2c_5>;
+	status = "okay";
+};
+
 &hsotg {
 	vusb_d-supply = <&ldo15_reg>;
 	vusb_a-supply = <&ldo12_reg>;
@@ -795,6 +815,15 @@
 		wlf,ldo2ena-gpios = <&gpm4 4 GPIO_ACTIVE_HIGH>;
 		wlf,ldoena-always-driven;
 	};
+};
+
+&i2c_5 {
+	samsung,i2c-sda-delay = <100>;
+	samsung,i2c-slave-addr = <0x10>;
+	samsung,i2c-max-bus-freq = <100000>;
+	pinctrl-0 = <&i2c5_bus>;
+	pinctrl-names = "default";
+	status = "okay";
 };
 
 &i2c_7 {
@@ -1180,6 +1209,10 @@
 	};
 };
 
+&i2c_8 {
+	status = "okay";
+};
+
 &i2s0 {
 	pinctrl-0 = <&i2s0_bus>;
 	pinctrl-names = "default";
@@ -1191,6 +1224,10 @@
 };
 
 &mfc {
+	status = "okay";
+};
+
+&mixer {
 	status = "okay";
 };
 
@@ -1363,6 +1400,12 @@
 		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
 	};
 
+	hdmi_en: hdmi-en-pins {
+		samsung,pins = "gpl0-4";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
 	ta_int_irq: ta-int-irq-pins {
 		samsung,pins = "gpx1-4";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_F>;
@@ -1379,6 +1422,12 @@
 		samsung,pins = "gpm0-6";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
 		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+	};
+
+	hdmi_hpd: hdmi-hpd-pins {
+		samsung,pins = "gpx3-7";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
 	};
 
 	gyro_data_enable: gyro-data-enable-pins {
