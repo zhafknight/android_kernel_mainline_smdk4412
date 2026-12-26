@@ -24,6 +24,8 @@
 #include <linux/spinlock.h>
 #include <linux/wait.h>
 
+#include <drm/drm_atomic.h>
+#include <drm/drm_atomic_helper.h>
 #include <drm/drm_blend.h>
 #include <drm/drm_edid.h>
 #include <drm/drm_fourcc.h>
@@ -86,6 +88,8 @@ static const uint32_t mixer_formats[] = {
 	DRM_FORMAT_RGB565,
 	DRM_FORMAT_XRGB8888,
 	DRM_FORMAT_ARGB8888,
+	DRM_FORMAT_XBGR8888,
+	DRM_FORMAT_ABGR8888,
 };
 
 static const uint32_t vp_formats[] = {
@@ -102,6 +106,7 @@ struct mixer_context {
 	struct exynos_drm_plane	planes[MIXER_WIN_NR];
 	unsigned long		flags;
 	bool			sd;
+	bool			bgr;
 
 	int			irq;
 	void __iomem		*mixer_regs;
@@ -427,24 +432,39 @@ static void mixer_cfg_scan(struct mixer_context *ctx, int width, int height)
 	mixer_reg_writemask(ctx, MXR_CFG, val, MXR_CFG_SCAN_MASK);
 }
 
+static bool mixer_format_is_bgr(const struct drm_framebuffer *fb)
+{
+	return fb->format->format == DRM_FORMAT_XBGR8888 ||
+	       fb->format->format == DRM_FORMAT_ABGR8888;
+}
+
+#define MXR_CSC_ROW(bgr, r, g, b) \
+	((bgr) ? MXR_CSC_CT(b, g, r) : MXR_CSC_CT(r, g, b))
+
+/*
+ * Graphic layers are always fetched as ARGB and pass through this full range
+ * RGB to YCbCr matrix, so BGR buffers only need its columns swapped.
+ */
 static void mixer_cfg_csc(struct mixer_context *ctx)
 {
+	bool bgr = ctx->bgr;
+
 	if (ctx->sd) {
 		mixer_reg_write(ctx, MXR_CM_COEFF_Y,
-			MXR_CSC_CT( 0.257,  0.504,  0.098) |
+			MXR_CSC_ROW(bgr,  0.257,  0.504,  0.098) |
 			MXR_CM_COEFF_RGB_FULL);
 		mixer_reg_write(ctx, MXR_CM_COEFF_CB,
-			MXR_CSC_CT(-0.148, -0.291,  0.439));
+			MXR_CSC_ROW(bgr, -0.148, -0.291,  0.439));
 		mixer_reg_write(ctx, MXR_CM_COEFF_CR,
-			MXR_CSC_CT( 0.439, -0.368, -0.071));
+			MXR_CSC_ROW(bgr,  0.439, -0.368, -0.071));
 	} else {
 		mixer_reg_write(ctx, MXR_CM_COEFF_Y,
-			MXR_CSC_CT( 0.184,  0.614,  0.063) |
+			MXR_CSC_ROW(bgr,  0.184,  0.614,  0.063) |
 			MXR_CM_COEFF_RGB_FULL);
 		mixer_reg_write(ctx, MXR_CM_COEFF_CB,
-			MXR_CSC_CT(-0.102, -0.338,  0.440));
+			MXR_CSC_ROW(bgr, -0.102, -0.338,  0.440));
 		mixer_reg_write(ctx, MXR_CM_COEFF_CR,
-			MXR_CSC_CT( 0.440, -0.399, -0.040));
+			MXR_CSC_ROW(bgr,  0.440, -0.399, -0.040));
 	}
 }
 
@@ -665,6 +685,11 @@ static void mixer_graph_buffer(struct mixer_context *ctx,
 		+ (state->src.y * fb->pitches[0]);
 
 	spin_lock_irqsave(&ctx->reg_slock, flags);
+
+	if (ctx->bgr != mixer_format_is_bgr(fb)) {
+		ctx->bgr = !ctx->bgr;
+		mixer_cfg_csc(ctx);
+	}
 
 	/* setup format */
 	mixer_reg_writemask(ctx, MXR_GRAPHIC_CFG(win),
@@ -1128,7 +1153,28 @@ static bool mixer_mode_fixup(struct exynos_drm_crtc *crtc,
 	return false;
 }
 
+static int mixer_atomic_check(struct exynos_drm_crtc *crtc,
+			      struct drm_crtc_state *state)
+{
+	const struct drm_plane_state *plane_state;
+	struct drm_plane *plane;
+	int bgr = -1;
+
+	/* the RGB order is common to both graphic layers */
+	drm_atomic_crtc_state_for_each_plane_state(plane, plane_state, state) {
+		if (!plane_state->fb || plane_state->fb->format->is_yuv)
+			continue;
+		if (bgr < 0)
+			bgr = mixer_format_is_bgr(plane_state->fb);
+		else if (bgr != mixer_format_is_bgr(plane_state->fb))
+			return -EINVAL;
+	}
+
+	return 0;
+}
+
 static const struct exynos_drm_crtc_ops mixer_crtc_ops = {
+	.atomic_check		= mixer_atomic_check,
 	.atomic_enable		= mixer_atomic_enable,
 	.atomic_disable		= mixer_atomic_disable,
 	.enable_vblank		= mixer_enable_vblank,
