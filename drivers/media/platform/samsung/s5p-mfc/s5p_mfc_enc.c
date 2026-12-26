@@ -1467,6 +1467,9 @@ static int vidioc_try_fmt(struct file *file, void *priv, struct v4l2_format *f)
 		if (IS_MFCV12(dev))
 			v4l_bound_align_image(&pix_fmt_mp->width, 8, 3840, 1, &pix_fmt_mp
 					->height, 4, 2160, 1, 0);
+		else if (!IS_MFCV6_PLUS(dev))
+			v4l_bound_align_image(&pix_fmt_mp->width, 8, 1920, 1,
+					      &pix_fmt_mp->height, 4, 1088, 1, 0);
 		else
 			v4l_bound_align_image(&pix_fmt_mp->width, 8, 1920, 1, &pix_fmt_mp
 					->height, 4, 1080, 1, 0);
