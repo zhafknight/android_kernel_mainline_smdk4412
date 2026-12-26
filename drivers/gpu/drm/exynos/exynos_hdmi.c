@@ -1676,6 +1676,7 @@ static int hdmi_register_audio_device(struct hdmi_context *hdata)
 		.ops = &audio_codec_ops,
 		.max_i2s_channels = 6,
 		.i2s = 1,
+		.no_i2s_capture = 1,
 		.no_capture_mute = 1,
 	};
 
