@@ -644,7 +644,7 @@ config USB_RTL8153_ECM
 
 config USB_NET_XMM6260
 	tristate "Infineon XMM626X Baseband HSPA/HSUPA modem"
-	depends on GPIOLIB && OF && USB_CHIPIDEA
+	depends on GPIOLIB && OF && (USB_CHIPIDEA || USB_EHCI_EXYNOS)
 	help
 	  Select this if you want to use an Infineon XMM626X modem, found in
 	  devices such as the LG Optimus 4X P880, LG Optimus Vu P895, Samsung
