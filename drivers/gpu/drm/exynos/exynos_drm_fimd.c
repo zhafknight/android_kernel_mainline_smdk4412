@@ -9,12 +9,15 @@
 
 #include <linux/clk.h>
 #include <linux/component.h>
+#include <linux/devfreq.h>
 #include <linux/kernel.h>
 #include <linux/mfd/syscon.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_qos.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
+#include <linux/workqueue.h>
 
 #include <video/of_display_timing.h>
 #include <video/of_videomode.h>
@@ -195,6 +198,18 @@ struct fimd_context {
 	atomic_t			win_updated;
 	atomic_t			triggering;
 	u32				clkdiv;
+
+	struct dev_pm_qos_request	bus_req[2];
+	struct devfreq			*dmc_df;
+	struct delayed_work		bus_boost_work;
+	struct mutex			bus_lock;
+	bool				bus_boost;
+	struct notifier_block		dmc_nb;
+	void __iomem			*gd_qos[2];
+	unsigned int			bus_level;
+	unsigned int			nr_win;
+	unsigned int			bus_tries;
+	bool				bus_qos;
 
 	const struct fimd_driver_data *driver_data;
 	struct drm_encoder *encoder;
@@ -809,6 +824,180 @@ static void fimd_shadow_protect_win(struct fimd_context *ctx,
 	writel(val, ctx->regs + reg);
 }
 
+/* MIF/INT kHz per active window count, from the P4 note s3cfb busfreq table */
+#define FIMD_BUS_BOOST_MS	500
+
+static const u32 fimd_bus_khz[][2] = {
+	{ 0, 0 },
+	{ 267000, 160000 },
+	{ 400000, 200000 },
+};
+
+/* GDL/GDR QOSCONTROL per MIF level, from the P4 note busfreq_opp_4x12 table */
+static const struct {
+	unsigned long hz;
+	u8 val[4];
+} fimd_gd_qos[] = {
+	{ 400000000, { 0x00, 0x00, 0x00, 0x00 } },
+	{ 267000000, { 0x06, 0x03, 0x06, 0x0e } },
+	{ 134000000, { 0x03, 0x03, 0x03, 0x0e } },
+	{ 0,         { 0x02, 0x0b, 0x00, 0x00 } },
+};
+
+static void fimd_gd_qos_apply(struct fimd_context *ctx, unsigned long hz)
+{
+	int i;
+
+	if (!ctx->gd_qos[0])
+		return;
+	for (i = 0; i < ARRAY_SIZE(fimd_gd_qos) - 1; i++)
+		if (hz >= fimd_gd_qos[i].hz)
+			break;
+	writel(fimd_gd_qos[i].val[0], ctx->gd_qos[0]);
+	writel(fimd_gd_qos[i].val[1], ctx->gd_qos[0] + 4);
+	writel(fimd_gd_qos[i].val[2], ctx->gd_qos[1]);
+	writel(fimd_gd_qos[i].val[3], ctx->gd_qos[1] + 4);
+}
+
+static int fimd_dmc_notify(struct notifier_block *nb, unsigned long event,
+			   void *data)
+{
+	struct fimd_context *ctx = container_of(nb, struct fimd_context, dmc_nb);
+	struct devfreq_freqs *freqs = data;
+
+	if (event == DEVFREQ_POSTCHANGE)
+		fimd_gd_qos_apply(ctx, freqs->new);
+	return NOTIFY_OK;
+}
+
+static void fimd_gd_qos_init(struct fimd_context *ctx, struct devfreq *dmc)
+{
+	u32 base[2];
+	int i;
+
+	if (of_property_read_u32_array(ctx->dev->of_node, "samsung,bus-qos-regs",
+				       base, 2))
+		return;
+	for (i = 0; i < 2; i++) {
+		ctx->gd_qos[i] = ioremap(base[i], 8);
+		if (!ctx->gd_qos[i])
+			goto err;
+	}
+	ctx->dmc_df = dmc;
+	ctx->dmc_nb.notifier_call = fimd_dmc_notify;
+	if (devfreq_register_notifier(dmc, &ctx->dmc_nb,
+				      DEVFREQ_TRANSITION_NOTIFIER))
+		goto err;
+	fimd_gd_qos_apply(ctx, dmc->previous_freq);
+	return;
+err:
+	for (i = 0; i < 2; i++) {
+		if (ctx->gd_qos[i])
+			iounmap(ctx->gd_qos[i]);
+		ctx->gd_qos[i] = NULL;
+	}
+	ctx->dmc_df = NULL;
+}
+
+static void fimd_bus_qos_init(struct fimd_context *ctx)
+{
+	struct devfreq *df;
+	int i, ret;
+
+	if (ctx->bus_qos || ctx->bus_tries >= 64)
+		return;
+	ctx->bus_tries++;
+
+	if (!of_property_present(ctx->dev->of_node, "samsung,bus-devfreq")) {
+		ctx->bus_tries = 64;
+		return;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(ctx->bus_req); i++) {
+		df = devfreq_get_devfreq_by_phandle(ctx->dev,
+						    "samsung,bus-devfreq", i);
+		if (IS_ERR(df))
+			goto err;
+		ret = dev_pm_qos_add_request(df->dev.parent, &ctx->bus_req[i],
+					     DEV_PM_QOS_MIN_FREQUENCY,
+					     PM_QOS_MIN_FREQUENCY_DEFAULT_VALUE);
+		if (ret < 0)
+			goto err;
+		if (i == 0)
+			fimd_gd_qos_init(ctx, df);
+	}
+
+	ctx->bus_level = 0;
+	ctx->bus_qos = true;
+	return;
+err:
+	while (--i >= 0)
+		dev_pm_qos_remove_request(&ctx->bus_req[i]);
+}
+
+static void __fimd_bus_qos_update(struct fimd_context *ctx, unsigned int nr_win)
+{
+	unsigned int level = min_t(unsigned int, nr_win > 1 ? nr_win - 1 : 0,
+				   ARRAY_SIZE(fimd_bus_khz) - 1);
+	int i;
+
+	ctx->nr_win = nr_win;
+	if (ctx->bus_boost)
+		level = ARRAY_SIZE(fimd_bus_khz) - 1;
+	if (!ctx->bus_qos || level == ctx->bus_level)
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(ctx->bus_req); i++)
+		dev_pm_qos_update_request(&ctx->bus_req[i], level ?
+				fimd_bus_khz[level][i] :
+				PM_QOS_MIN_FREQUENCY_DEFAULT_VALUE);
+	ctx->bus_level = level;
+	if (ctx->dmc_df)
+		fimd_gd_qos_apply(ctx, ctx->dmc_df->previous_freq);
+}
+
+static void fimd_bus_qos_update(struct fimd_context *ctx, unsigned int nr_win)
+{
+	mutex_lock(&ctx->bus_lock);
+	__fimd_bus_qos_update(ctx, nr_win);
+	mutex_unlock(&ctx->bus_lock);
+}
+
+static void fimd_bus_boost_set(struct fimd_context *ctx, bool boost)
+{
+	mutex_lock(&ctx->bus_lock);
+	ctx->bus_boost = boost;
+	__fimd_bus_qos_update(ctx, ctx->nr_win);
+	mutex_unlock(&ctx->bus_lock);
+}
+
+static void fimd_bus_boost_work(struct work_struct *work)
+{
+	struct fimd_context *ctx = container_of(to_delayed_work(work),
+					struct fimd_context, bus_boost_work);
+
+	fimd_bus_boost_set(ctx, false);
+}
+
+static void fimd_bus_qos_exit(struct fimd_context *ctx)
+{
+	int i;
+
+	cancel_delayed_work_sync(&ctx->bus_boost_work);
+	if (!ctx->bus_qos)
+		return;
+	if (ctx->dmc_df) {
+		devfreq_unregister_notifier(ctx->dmc_df, &ctx->dmc_nb,
+					    DEVFREQ_TRANSITION_NOTIFIER);
+		for (i = 0; i < 2; i++)
+			iounmap(ctx->gd_qos[i]);
+		ctx->dmc_df = NULL;
+	}
+	for (i = 0; i < ARRAY_SIZE(ctx->bus_req); i++)
+		dev_pm_qos_remove_request(&ctx->bus_req[i]);
+	ctx->bus_qos = false;
+}
+
 static void fimd_atomic_begin(struct exynos_drm_crtc *crtc)
 {
 	struct fimd_context *ctx = crtc->ctx;
@@ -816,6 +1005,9 @@ static void fimd_atomic_begin(struct exynos_drm_crtc *crtc)
 
 	if (ctx->suspended)
 		return;
+
+	fimd_bus_qos_init(ctx);
+	fimd_bus_qos_update(ctx, hweight32(crtc->base.state->plane_mask));
 
 	for (i = 0; i < WINDOWS_NR; i++)
 		fimd_shadow_protect_win(ctx, i, true);
@@ -959,6 +1151,11 @@ static void fimd_atomic_enable(struct exynos_drm_crtc *crtc)
 		return;
 	}
 
+	/* the first frames after wake-up compete with the whole system resuming */
+	fimd_bus_boost_set(ctx, true);
+	schedule_delayed_work(&ctx->bus_boost_work,
+			      msecs_to_jiffies(FIMD_BUS_BOOST_MS));
+
 	/* if vblank was enabled status, enable it again. */
 	if (test_and_clear_bit(0, &ctx->irq_flags))
 		fimd_enable_vblank(ctx->crtc);
@@ -987,6 +1184,10 @@ static void fimd_atomic_disable(struct exynos_drm_crtc *crtc)
 	fimd_disable_vblank(crtc);
 
 	writel(0, ctx->regs + VIDCON0);
+
+	cancel_delayed_work_sync(&ctx->bus_boost_work);
+	ctx->nr_win = 0;
+	fimd_bus_boost_set(ctx, false);
 
 	pm_runtime_put_sync(ctx->dev);
 	ctx->suspended = true;
@@ -1175,6 +1376,7 @@ static void fimd_unbind(struct device *dev, struct device *master,
 	struct fimd_context *ctx = dev_get_drvdata(dev);
 
 	fimd_atomic_disable(ctx->crtc);
+	fimd_bus_qos_exit(ctx);
 
 	exynos_drm_unregister_dma(ctx->drm_dev, ctx->dev, &ctx->dma_priv);
 
@@ -1204,6 +1406,8 @@ static int fimd_probe(struct platform_device *pdev)
 	ctx->dev = dev;
 	ctx->suspended = true;
 	ctx->driver_data = of_device_get_match_data(dev);
+	mutex_init(&ctx->bus_lock);
+	INIT_DELAYED_WORK(&ctx->bus_boost_work, fimd_bus_boost_work);
 
 	if (of_property_read_bool(dev->of_node, "samsung,invert-vden"))
 		ctx->vidcon1 |= VIDCON1_INV_VDEN;
