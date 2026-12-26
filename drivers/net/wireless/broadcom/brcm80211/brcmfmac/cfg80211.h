@@ -314,6 +314,7 @@ struct brcmf_cfg80211_vif_event {
  * struct brcmf_cfg80211_wowl - wowl related information.
  *
  * @active: set on suspend, cleared on resume.
+ * @keep_assoc: suspended associated without firmware WOWL support.
  * @pre_pmmode: firmware PM mode at entering suspend.
  * @nd: net dectect data.
  * @nd_info: helper struct to pass to cfg80211.
@@ -323,6 +324,7 @@ struct brcmf_cfg80211_vif_event {
  */
 struct brcmf_cfg80211_wowl {
 	bool active;
+	bool keep_assoc;
 	u32 pre_pmmode;
 	struct cfg80211_wowlan_nd_match *nd;
 	struct cfg80211_wowlan_nd_info *nd_info;

@@ -4165,6 +4165,44 @@ static void brcmf_report_wowl_wakeind(struct wiphy *wiphy, struct brcmf_if *ifp)
 
 #endif /* CONFIG_PM */
 
+#define BRCMF_UNICAST_FILTER_ID		100
+
+static void brcmf_set_unicast_only(struct brcmf_if *ifp, bool enable)
+{
+	struct {
+		struct brcmf_pkt_filter_le f;
+		u8 pad[4];
+	} add = {
+		.f.id = cpu_to_le32(BRCMF_UNICAST_FILTER_ID),
+		.f.u.pattern.size_bytes = cpu_to_le32(1),
+		.f.u.pattern.mask_and_pattern[0] = 0x01,
+	};
+	struct brcmf_pkt_filter_enable_le en = {
+		.id = cpu_to_le32(BRCMF_UNICAST_FILTER_ID),
+		.enable = cpu_to_le32(enable),
+	};
+	s32 err = 0;
+
+	if (enable) {
+		err = brcmf_fil_iovar_data_set(ifp, "pkt_filter_add", &add,
+				offsetof(struct brcmf_pkt_filter_le,
+					 u.pattern.mask_and_pattern) + 2);
+		if (!err)
+			err = brcmf_fil_iovar_int_set(ifp, "pkt_filter_mode", 1);
+	}
+	if (!err)
+		err = brcmf_fil_iovar_data_set(ifp, "pkt_filter_enable", &en,
+					       sizeof(en));
+	if (!enable)
+		brcmf_fil_iovar_int_set(ifp, "pkt_filter_delete",
+					BRCMF_UNICAST_FILTER_ID);
+	if (err)
+		bphy_info_once(ifp->drvr, "packet filter not supported, err=%d\n",
+			       err);
+
+	brcmf_fil_iovar_int_set(ifp, "bcn_li_dtim", enable ? 3 : 0);
+}
+
 static s32 brcmf_cfg80211_resume(struct wiphy *wiphy)
 {
 	struct brcmf_cfg80211_info *cfg = wiphy_to_cfg(wiphy);
@@ -4172,6 +4210,12 @@ static s32 brcmf_cfg80211_resume(struct wiphy *wiphy)
 	struct brcmf_if *ifp = netdev_priv(ndev);
 
 	brcmf_dbg(TRACE, "Enter\n");
+
+	if (cfg->wowl.keep_assoc) {
+		brcmf_bus_wowl_config(cfg->pub->bus_if, false);
+		brcmf_set_unicast_only(ifp, false);
+		cfg->wowl.keep_assoc = false;
+	}
 
 	if (cfg->wowl.active) {
 		brcmf_report_wowl_wakeind(wiphy, ifp);
@@ -4283,6 +4327,12 @@ static s32 brcmf_cfg80211_suspend(struct wiphy *wiphy,
 	if (!check_vif_up(ifp->vif))
 		goto exit;
 
+	/* without firmware WOWL only a connected station can stay up */
+	if (wowl && !brcmf_feat_is_enabled(ifp, BRCMF_FEAT_WOWL) &&
+	    (ifp->vif->wdev.iftype != NL80211_IFTYPE_STATION ||
+	     !test_bit(BRCMF_VIF_STATUS_CONNECTED, &ifp->vif->sme_state)))
+		return 1;
+
 	/* Stop scheduled scan */
 	if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_PNO))
 		brcmf_cfg80211_sched_scan_stop(wiphy, ndev, 0);
@@ -4310,6 +4360,10 @@ static s32 brcmf_cfg80211_suspend(struct wiphy *wiphy,
 		/* Configure MPC */
 		brcmf_set_mpc(ifp, 1);
 
+	} else if (!brcmf_feat_is_enabled(ifp, BRCMF_FEAT_WOWL)) {
+		brcmf_set_unicast_only(ifp, true);
+		brcmf_bus_wowl_config(cfg->pub->bus_if, true);
+		cfg->wowl.keep_assoc = true;
 	} else {
 		/* Configure WOWL parameters */
 		brcmf_configure_wowl(cfg, ifp, wowl);
@@ -7724,6 +7778,14 @@ static int brcmf_setup_wiphy(struct wiphy *wiphy, struct brcmf_if *ifp)
 
 	if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_WOWL))
 		brcmf_wiphy_wowl_params(wiphy, ifp);
+#ifdef CONFIG_PM
+	if (drvr->bus_if->wowl_supported && !wiphy->wowlan_config) {
+		wiphy->wowlan_config = kzalloc(sizeof(*wiphy->wowlan_config),
+					       GFP_KERNEL);
+		if (wiphy->wowlan_config)
+			wiphy->wowlan_config->any = true;
+	}
+#endif
 	err = brcmf_fil_cmd_data_get(ifp, BRCMF_C_GET_BANDLIST, &bandlist,
 				     sizeof(bandlist));
 	if (err) {
