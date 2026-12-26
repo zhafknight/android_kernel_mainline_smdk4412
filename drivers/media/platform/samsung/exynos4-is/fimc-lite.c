@@ -1221,6 +1221,7 @@ static int fimc_lite_subdev_s_stream(struct v4l2_subdev *sd, int on)
 		if (ret == 0)
 			v4l2_err(sd, "s_stream(0) timeout\n");
 		clear_bit(ST_FLITE_RUN, &fimc->state);
+		ret = 0;
 	}
 
 	mutex_unlock(&fimc->lock);
