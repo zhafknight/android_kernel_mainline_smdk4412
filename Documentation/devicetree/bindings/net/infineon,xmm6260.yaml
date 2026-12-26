@@ -34,6 +34,26 @@ properties:
     description: GPIO connected to the RESET_PWRDWN_N pin
     maxItems: 1
 
+  reset-req-gpios:
+    description: Active-low reset request input to the modem.
+    maxItems: 1
+
+  pda-active-gpios:
+    description: Application processor active output.
+    maxItems: 1
+
+  active-state-gpios:
+    description: HSIC host active output.
+    maxItems: 1
+
+  phone-active-gpios:
+    description: Modem firmware running indication.
+    maxItems: 1
+
+  cp-dump-gpios:
+    description: Modem crash dump indication.
+    maxItems: 1
+
   ap-wake-gpios:
     description: GPIO connected to the EINT3 pin
     maxItems: 1

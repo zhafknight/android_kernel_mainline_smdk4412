@@ -54,6 +54,8 @@ struct baseband_xmm_data {
 
 	struct gpio_desc *ipc_cp_gpio;
 	struct gpio_desc *ipc_ap_gpio;
+	struct gpio_desc *phone_active_gpio;
+	struct gpio_desc *cp_dump_gpio;
 
 	struct regulator *vbat_supply;
 
@@ -231,6 +233,28 @@ static ssize_t ap_wake_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(ap_wake);
 
+static ssize_t phone_active_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	struct baseband_xmm_data *priv = dev_get_drvdata(dev);
+	int val = priv->phone_active_gpio ?
+		  gpiod_get_value_cansleep(priv->phone_active_gpio) : -1;
+
+	return sysfs_emit(buf, "%d\n", val);
+}
+static DEVICE_ATTR_RO(phone_active);
+
+static ssize_t cp_dump_show(struct device *dev,
+			    struct device_attribute *attr, char *buf)
+{
+	struct baseband_xmm_data *priv = dev_get_drvdata(dev);
+	int val = priv->cp_dump_gpio ?
+		  gpiod_get_value_cansleep(priv->cp_dump_gpio) : -1;
+
+	return sysfs_emit(buf, "%d\n", val);
+}
+static DEVICE_ATTR_RO(cp_dump);
+
 static ssize_t cp_wake_show(struct device *dev,
 			    struct device_attribute *attr, char *buf)
 {
@@ -283,6 +307,8 @@ static struct attribute *baseband_xmm_attrs[] = {
 	&dev_attr_active_state.attr,
 	&dev_attr_ap_wake.attr,
 	&dev_attr_cp_wake.attr,
+	&dev_attr_phone_active.attr,
+	&dev_attr_cp_dump.attr,
 	&dev_attr_reset.attr,
 	NULL,
 };
@@ -416,6 +442,17 @@ static int baseband_xmm_probe(struct platform_device *pdev)
 	if (IS_ERR(priv->ipc_ap_gpio))
 		return dev_err_probe(dev, PTR_ERR(priv->ipc_ap_gpio),
 				     "failed to get AP wake GPIO\n");
+
+	priv->phone_active_gpio = devm_gpiod_get_optional(dev, "phone-active",
+							  GPIOD_IN);
+	if (IS_ERR(priv->phone_active_gpio))
+		return dev_err_probe(dev, PTR_ERR(priv->phone_active_gpio),
+				     "failed to get phone-active GPIO\n");
+
+	priv->cp_dump_gpio = devm_gpiod_get_optional(dev, "cp-dump", GPIOD_IN);
+	if (IS_ERR(priv->cp_dump_gpio))
+		return dev_err_probe(dev, PTR_ERR(priv->cp_dump_gpio),
+				     "failed to get cp-dump GPIO\n");
 
 	/* Modem PHY */
 	priv->mphy = devm_phy_optional_get(dev, NULL);
