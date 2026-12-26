@@ -496,8 +496,15 @@ static int fimc_capture_open(struct file *file)
 
 		fimc_md_graph_unlock(ve);
 
-		if (ret == 0)
+		if (ret == 0) {
 			ret = fimc_capture_set_default_format(fimc);
+			if (ret < 0) {
+				fimc_md_graph_lock(ve);
+				fimc_pipeline_call(ve, close);
+				ve->vdev.entity.use_count--;
+				fimc_md_graph_unlock(ve);
+			}
+		}
 
 		if (ret < 0) {
 			clear_bit(ST_CAPT_BUSY, &fimc->state);
