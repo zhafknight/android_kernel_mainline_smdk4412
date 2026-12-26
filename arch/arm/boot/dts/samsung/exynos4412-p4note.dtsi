@@ -304,6 +304,26 @@
 		};
 	};
 
+	i2c-13 {
+		compatible = "i2c-gpio";
+		sda-gpios = <&gpy0 0 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpy0 1 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <2>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		ir-tx@50 {
+			compatible = "abov,mc96-ir";
+			reg = <0x50>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&irda_wake &irda_irq>;
+			vdd-supply = <&ldo9_reg>;
+			vled-supply = <&ldo25_reg>;
+			wake-gpios = <&gpl0 3 GPIO_ACTIVE_HIGH>;
+			ack-gpios = <&gpm0 6 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
 	i2c-5 {
 		compatible = "i2c-gpio";
 		sda-gpios = <&gpm1 0 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
@@ -1176,6 +1196,12 @@
 		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
 	};
 
+	irda_wake: irda-wake-pins {
+		samsung,pins = "gpl0-3";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+	};
+
 	ta_int_irq: ta-int-irq-pins {
 		samsung,pins = "gpx1-4";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_F>;
@@ -1186,6 +1212,12 @@
 		samsung,pins = "gpm0-3";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_F>;
 		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	irda_irq: irda-irq-pins {
+		samsung,pins = "gpm0-6";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
 	};
 
 	gyro_data_enable: gyro-data-enable-pins {
