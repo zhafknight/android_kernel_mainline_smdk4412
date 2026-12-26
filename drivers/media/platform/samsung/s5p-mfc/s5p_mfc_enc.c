@@ -1198,6 +1198,37 @@ static int enc_post_seq_start(struct s5p_mfc_ctx *ctx)
 	return 0;
 }
 
+static void enc_src_addrs(struct s5p_mfc_ctx *ctx, struct vb2_buffer *vb,
+			  unsigned long *y, unsigned long *c, unsigned long *cr)
+{
+	*y = vb2_dma_contig_plane_dma_addr(vb, 0);
+	*c = vb2_dma_contig_plane_dma_addr(vb, 1);
+	*cr = vb->num_planes == 3 ? vb2_dma_contig_plane_dma_addr(vb, 2) : 0;
+}
+
+static bool enc_finish_src(struct s5p_mfc_ctx *ctx, struct list_head *queue,
+			   unsigned int *count, unsigned long y, unsigned long c,
+			   unsigned long cr, u64 *timestamp)
+{
+	struct s5p_mfc_buf *buf;
+	unsigned long src_y, src_c, src_cr;
+
+	list_for_each_entry(buf, queue, list) {
+		struct vb2_buffer *vb = &buf->b->vb2_buf;
+
+		enc_src_addrs(ctx, vb, &src_y, &src_c, &src_cr);
+		if (y != src_y || c != src_c || cr != src_cr)
+			continue;
+
+		*timestamp = vb->timestamp;
+		list_del(&buf->list);
+		(*count)--;
+		vb2_buffer_done(vb, VB2_BUF_STATE_DONE);
+		return true;
+	}
+	return false;
+}
+
 static int enc_pre_frame_start(struct s5p_mfc_ctx *ctx)
 {
 	struct s5p_mfc_dev *dev = ctx->dev;
@@ -1207,14 +1238,8 @@ static int enc_pre_frame_start(struct s5p_mfc_ctx *ctx)
 	unsigned int dst_size;
 
 	src_mb = list_entry(ctx->src_queue.next, struct s5p_mfc_buf, list);
-	src_y_addr = vb2_dma_contig_plane_dma_addr(&src_mb->b->vb2_buf, 0);
-	src_c_addr = vb2_dma_contig_plane_dma_addr(&src_mb->b->vb2_buf, 1);
-	if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_YUV420M || ctx->src_fmt->fourcc ==
-			V4L2_PIX_FMT_YVU420M)
-		src_c_1_addr =
-			vb2_dma_contig_plane_dma_addr(&src_mb->b->vb2_buf, 2);
-	else
-		src_c_1_addr = 0;
+	enc_src_addrs(ctx, &src_mb->b->vb2_buf, &src_y_addr, &src_c_addr,
+		      &src_c_1_addr);
 	s5p_mfc_hw_call(dev->mfc_ops, set_enc_frame_buffer, ctx,
 					src_y_addr, src_c_addr, src_c_1_addr);
 
@@ -1232,7 +1257,7 @@ static int enc_post_frame_start(struct s5p_mfc_ctx *ctx)
 	struct s5p_mfc_dev *dev = ctx->dev;
 	struct s5p_mfc_buf *mb_entry;
 	unsigned long enc_y_addr = 0, enc_c_addr = 0, enc_c_1_addr = 0;
-	unsigned long mb_y_addr, mb_c_addr, mb_c_1_addr;
+	u64 timestamp = 0;
 	int slice_type;
 	unsigned int strm_size;
 	bool src_ready;
@@ -1246,49 +1271,10 @@ static int enc_post_frame_start(struct s5p_mfc_ctx *ctx)
 	if (slice_type >= 0) {
 		s5p_mfc_hw_call(dev->mfc_ops, get_enc_frame_buffer, ctx,
 				&enc_y_addr, &enc_c_addr, &enc_c_1_addr);
-		list_for_each_entry(mb_entry, &ctx->src_queue, list) {
-			mb_y_addr = vb2_dma_contig_plane_dma_addr(
-					&mb_entry->b->vb2_buf, 0);
-			mb_c_addr = vb2_dma_contig_plane_dma_addr(
-					&mb_entry->b->vb2_buf, 1);
-			if (ctx->src_fmt->fourcc ==
-					V4L2_PIX_FMT_YUV420M ||
-					ctx->src_fmt->fourcc ==
-					V4L2_PIX_FMT_YVU420M)
-				mb_c_1_addr = vb2_dma_contig_plane_dma_addr
-					(&mb_entry->b->vb2_buf, 2);
-			else
-				mb_c_1_addr = 0;
-			if (enc_y_addr == mb_y_addr && enc_c_addr == mb_c_addr && enc_c_1_addr
-					== mb_c_1_addr) {
-				list_del(&mb_entry->list);
-				ctx->src_queue_cnt--;
-				vb2_buffer_done(&mb_entry->b->vb2_buf,
-						VB2_BUF_STATE_DONE);
-				break;
-			}
-		}
-		list_for_each_entry(mb_entry, &ctx->ref_queue, list) {
-			mb_y_addr = vb2_dma_contig_plane_dma_addr(
-					&mb_entry->b->vb2_buf, 0);
-			mb_c_addr = vb2_dma_contig_plane_dma_addr(
-					&mb_entry->b->vb2_buf, 1);
-			if (ctx->src_fmt->fourcc ==
-					V4L2_PIX_FMT_YUV420M ||
-					ctx->src_fmt->fourcc == V4L2_PIX_FMT_YVU420M)
-				mb_c_1_addr = vb2_dma_contig_plane_dma_addr(&
-						mb_entry->b->vb2_buf, 2);
-			else
-				mb_c_1_addr = 0;
-			if (enc_y_addr == mb_y_addr && enc_c_addr == mb_c_addr && enc_c_1_addr
-					== mb_c_1_addr) {
-				list_del(&mb_entry->list);
-				ctx->ref_queue_cnt--;
-				vb2_buffer_done(&mb_entry->b->vb2_buf,
-						VB2_BUF_STATE_DONE);
-				break;
-			}
-		}
+		if (!enc_finish_src(ctx, &ctx->src_queue, &ctx->src_queue_cnt,
+				    enc_y_addr, enc_c_addr, enc_c_1_addr, &timestamp))
+			enc_finish_src(ctx, &ctx->ref_queue, &ctx->ref_queue_cnt,
+				       enc_y_addr, enc_c_addr, enc_c_1_addr, &timestamp);
 	}
 	if (ctx->src_queue_cnt > 0 && (ctx->state == MFCINST_RUNNING ||
 				ctx->state == MFCINST_FINISHING)) {
@@ -1308,6 +1294,9 @@ static int enc_post_frame_start(struct s5p_mfc_ctx *ctx)
 									list);
 		list_del(&mb_entry->list);
 		ctx->dst_queue_cnt--;
+		mb_entry->b->vb2_buf.timestamp = timestamp;
+		mb_entry->b->flags &= ~(V4L2_BUF_FLAG_KEYFRAME | V4L2_BUF_FLAG_PFRAME |
+					V4L2_BUF_FLAG_BFRAME);
 		switch (slice_type) {
 		case S5P_FIMV_ENC_SI_SLICE_TYPE_I:
 			mb_entry->b->flags |= V4L2_BUF_FLAG_KEYFRAME;
