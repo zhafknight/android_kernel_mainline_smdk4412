@@ -700,8 +700,16 @@ static void sysmmu_tlb_invalidate_entry(struct sysmmu_drvdata *data,
 
 		clk_enable(data->clk_master);
 
+		/*
+		 * The master is stalled while blocked: per-entry flushes of a
+		 * multi-page range keep a display FIFO starved, a full flush
+		 * is one write.
+		 */
 		if (sysmmu_block(data)) {
-			__sysmmu_tlb_invalidate_entry(data, iova, num_inv);
+			if (num_inv > 1 && MMU_MAJ_VER(data->version) < 5)
+				__sysmmu_tlb_invalidate(data);
+			else
+				__sysmmu_tlb_invalidate_entry(data, iova, num_inv);
 			sysmmu_unblock(data);
 		}
 		clk_disable(data->clk_master);
