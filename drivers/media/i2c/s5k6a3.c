@@ -190,9 +190,9 @@ static int __s5k6a3_power_on(struct s5k6a3 *sensor)
 	int i = S5K6A3_SUPP_VDDA;
 	int ret;
 
-	ret = pm_runtime_get(sensor->dev);
+	ret = pm_runtime_resume_and_get(sensor->dev);
 	if (ret < 0)
-		goto error_rpm_put;
+		return ret;
 
 	ret = regulator_enable(sensor->supplies[i].consumer);
 	if (ret < 0)
