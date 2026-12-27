@@ -866,8 +866,10 @@ static void fimd_fifo_irq_arm(struct fimd_context *ctx, bool on)
 #define FIMD_BUS_BOOST_MS	500
 #define FIMD_FRAME_CHECK_MS	250
 
+/* per window count (1, 2, 3+), last entry only for the display-on boost */
 static const u32 fimd_bus_khz[][2] = {
 	{ 0, 0 },
+	{ 267000, 160000 },
 	{ 267000, 160000 },
 	{ 400000, 200000 },
 };
@@ -977,7 +979,7 @@ err:
 static void __fimd_bus_qos_update(struct fimd_context *ctx, unsigned int nr_win)
 {
 	unsigned int level = min_t(unsigned int, nr_win > 1 ? nr_win - 1 : 0,
-				   ARRAY_SIZE(fimd_bus_khz) - 1);
+				   ARRAY_SIZE(fimd_bus_khz) - 2);
 	int i;
 
 	ctx->nr_win = nr_win;
