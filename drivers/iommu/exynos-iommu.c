@@ -696,22 +696,9 @@ static void sysmmu_tlb_invalidate_entry(struct sysmmu_drvdata *data,
 
 	spin_lock_irqsave(&data->lock, flags);
 	if (data->active) {
-		unsigned int num_inv = 1;
+		unsigned int num_inv = DIV_ROUND_UP(size, SPAGE_SIZE);
 
 		clk_enable(data->clk_master);
-
-		/*
-		 * L2TLB invalidation required
-		 * 4KB page: 1 invalidation
-		 * 64KB page: 16 invalidations
-		 * 1MB page: 64 invalidations
-		 * because it is set-associative TLB
-		 * with 8-way and 64 sets.
-		 * 1MB page can be cached in one of all sets.
-		 * 64KB page can be one of 16 consecutive sets.
-		 */
-		if (MMU_MAJ_VER(data->version) == 2)
-			num_inv = min_t(unsigned int, size / SPAGE_SIZE, 64);
 
 		if (sysmmu_block(data)) {
 			__sysmmu_tlb_invalidate_entry(data, iova, num_inv);
@@ -1292,6 +1279,17 @@ static void exynos_iommu_tlb_invalidate_entry(struct exynos_iommu_domain *domain
 	spin_unlock_irqrestore(&domain->lock, flags);
 }
 
+static void exynos_iommu_iotlb_sync(struct iommu_domain *iommu_domain,
+				    struct iommu_iotlb_gather *gather)
+{
+	if (gather->end < gather->start)
+		return;
+
+	exynos_iommu_tlb_invalidate_entry(to_exynos_domain(iommu_domain),
+					  gather->start,
+					  gather->end - gather->start + 1);
+}
+
 static size_t exynos_iommu_unmap(struct iommu_domain *iommu_domain,
 				 unsigned long l_iova, size_t size, size_t count,
 				 struct iommu_iotlb_gather *gather)
@@ -1360,7 +1358,7 @@ static size_t exynos_iommu_unmap(struct iommu_domain *iommu_domain,
 done:
 	spin_unlock_irqrestore(&domain->pgtablelock, flags);
 
-	exynos_iommu_tlb_invalidate_entry(domain, iova, size);
+	iommu_iotlb_gather_add_range(gather, iova, size);
 
 	return size;
 err:
@@ -1484,6 +1482,7 @@ static const struct iommu_ops exynos_iommu_ops = {
 		.attach_dev	= exynos_iommu_attach_device,
 		.map_pages	= exynos_iommu_map,
 		.unmap_pages	= exynos_iommu_unmap,
+		.iotlb_sync	= exynos_iommu_iotlb_sync,
 		.iova_to_phys	= exynos_iommu_iova_to_phys,
 		.free		= exynos_iommu_domain_free,
 	}
