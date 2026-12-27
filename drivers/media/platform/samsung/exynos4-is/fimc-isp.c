@@ -358,7 +358,6 @@ static int fimc_isp_subdev_s_power(struct v4l2_subdev *sd, int on)
 		ret = fimc_is_start_firmware(is);
 		if (ret < 0) {
 			v4l2_err(sd, "firmware booting failed\n");
-			pm_runtime_put(&is->pdev->dev);
 			return ret;
 		}
 		set_bit(IS_ST_PWR_SUBIP_ON, &is->state);
