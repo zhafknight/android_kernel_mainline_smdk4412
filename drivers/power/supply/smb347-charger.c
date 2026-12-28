@@ -140,6 +140,11 @@
 #define STAT_C_CHG_TERM				BIT(5)
 #define STAT_C_CHARGER_ERROR			BIT(6)
 #define STAT_E					0x3f
+#define STAT_E_USBIN_ACTIVE			BIT(7)
+#define STAT_E_USB_MODE_MASK			0x60
+#define STAT_E_USB_MODE_SHIFT			5
+#define STAT_E_AICL_DONE			BIT(4)
+#define STAT_E_AICL_MASK			0x0f
 
 #define SMB347_MAX_REGISTER			0x3f
 
@@ -1204,6 +1209,37 @@ static int smb347_get_charging_status(struct smb347_charger *smb,
 	return status;
 }
 
+static int smb347_get_input_current(struct smb347_charger *smb)
+{
+	static const unsigned int usb_mode_icl[] = { 0, 100000, 500000 };
+	unsigned int id = smb->id, v, mode;
+	int ret;
+
+	if (!smb347_is_ps_online(smb))
+		return -ENODATA;
+
+	ret = regmap_read(smb->regmap, STAT_E, &v);
+	if (ret < 0)
+		return ret;
+
+	mode = (v & STAT_E_USB_MODE_MASK) >> STAT_E_USB_MODE_SHIFT;
+	if ((v & STAT_E_USBIN_ACTIVE) && mode && mode < ARRAY_SIZE(usb_mode_icl))
+		return usb_mode_icl[mode];
+
+	if (v & STAT_E_AICL_DONE)
+		return icl_tbl[id][min_t(unsigned int, v & STAT_E_AICL_MASK,
+					 ARRAY_SIZE(icl_tbl[id]) - 1)];
+
+	mode = v & STAT_E_USBIN_ACTIVE;
+	ret = regmap_read(smb->regmap, CFG_CURRENT_LIMIT, &v);
+	if (ret < 0)
+		return ret;
+
+	v = mode ? v & CFG_CURRENT_LIMIT_USB_MASK :
+		   (v & CFG_CURRENT_LIMIT_DC_MASK) >> CFG_CURRENT_LIMIT_DC_SHIFT;
+	return hw_to_current(icl_tbl[id], ARRAY_SIZE(icl_tbl[id]), v);
+}
+
 static int smb347_get_property_locked(struct power_supply *psy,
 				      enum power_supply_property prop,
 				      union power_supply_propval *val)
@@ -1268,6 +1304,13 @@ static int smb347_get_property_locked(struct power_supply *psy,
 		val->intval = ret;
 		break;
 
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+		ret = smb347_get_input_current(smb);
+		if (ret < 0)
+			return ret;
+		val->intval = ret;
+		break;
+
 	default:
 		return -EINVAL;
 	}
@@ -1300,6 +1343,7 @@ static enum power_supply_property smb347_properties[] = {
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
+	POWER_SUPPLY_PROP_CURRENT_MAX,
 };
 
 static bool smb347_volatile_reg(struct device *dev, unsigned int reg)
