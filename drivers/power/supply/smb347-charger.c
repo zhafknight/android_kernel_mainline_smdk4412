@@ -264,6 +264,9 @@ struct smb347_charger {
 	bool			use_fg_temp;
 	int			batt_temp_limit[4];
 	int			batt_temp_zone;
+	unsigned int		chg_start;
+	unsigned int		chg_end;
+	bool			chg_limited;
 	unsigned int		soft_temp_limit_compensation;
 	unsigned int		charge_current_compensation;
 	bool			use_mains;
@@ -470,7 +473,7 @@ static int smb347_start_stop_charging(struct smb347_charger *smb)
 	 * disable or enable the charging. We do it manually because it
 	 * depends on how the platform has configured the valid inputs.
 	 */
-	if (smb347_is_ps_online(smb) &&
+	if (smb347_is_ps_online(smb) && !smb->chg_limited &&
 	    smb->batt_temp_zone != SMB347_BATT_COLD &&
 	    smb->batt_temp_zone != SMB347_BATT_HOT) {
 		ret = smb347_charging_enable(smb);
@@ -1035,6 +1038,7 @@ static inline int smb347_irq_disable(struct smb347_charger *smb)
 struct smb347_batt {
 	const char *supplier;
 	int temp;
+	int capacity;
 };
 
 static int smb347_get_batt(struct power_supply *psy, void *data)
@@ -1051,6 +1055,8 @@ static int smb347_get_batt(struct power_supply *psy, void *data)
 
 	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_TEMP, &val))
 		bt->temp = val.intval;
+	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_CAPACITY, &val))
+		bt->capacity = val.intval;
 	return 1;
 }
 
@@ -1084,8 +1090,9 @@ static void smb347_batt_work_fn(struct work_struct *work)
 	struct smb347_batt bt = {
 		.supplier = supply->desc->name,
 		.temp = 250,
+		.capacity = -1,
 	};
-	bool changed = false;
+	bool limited, changed = false;
 	int zone;
 
 	if (!smb347_is_ps_online(smb))
@@ -1109,6 +1116,20 @@ static void smb347_batt_work_fn(struct work_struct *work)
 			changed = true;
 		}
 
+		limited = smb->chg_limited;
+		if (smb->chg_end >= 100 || (bt.capacity >= 0 &&
+					    bt.capacity <= smb->chg_start))
+			limited = false;
+		else if (bt.capacity >= (int)smb->chg_end)
+			limited = true;
+		if (limited != smb->chg_limited) {
+			dev_info(smb->dev, "battery %d%%: charging %s at %u%%\n",
+				 bt.capacity, limited ? "held" : "resumed",
+				 limited ? smb->chg_end : smb->chg_start);
+			smb->chg_limited = limited;
+			changed = true;
+		}
+
 		if (changed) {
 			smb347_start_stop_charging(smb);
 			power_supply_changed(supply);
@@ -1116,7 +1137,7 @@ static void smb347_batt_work_fn(struct work_struct *work)
 		mutex_unlock(&smb->lock);
 	}
 
-	if (smb->use_fg_temp)
+	if (smb->use_fg_temp || smb->chg_end < 100)
 		schedule_delayed_work(&smb->batt_work,
 				      msecs_to_jiffies(SMB347_BATT_POLL_MS));
 }
@@ -1130,7 +1151,7 @@ static int smb347_psy_notifier(struct notifier_block *nb, unsigned long event,
 	size_t i;
 
 	if (event != PSY_EVENT_PROP_CHANGED || !smb347_is_ps_online(smb) ||
-	    !smb->use_fg_temp)
+	    (!smb->use_fg_temp && smb->chg_end >= 100))
 		return NOTIFY_DONE;
 
 	for (i = 0; i < psy->num_supplies; i++) {
@@ -1158,6 +1179,7 @@ static void smb347_ta_work_fn(struct work_struct *work)
 		if (smb347_hw_init(smb) < 0)
 			dev_err(smb->dev, "failed to set up the charger\n");
 	} else {
+		smb->chg_limited = false;
 		smb347_start_stop_charging(smb);
 	}
 	mutex_unlock(&smb->lock);
@@ -1413,6 +1435,11 @@ static int smb347_get_property_locked(struct power_supply *psy,
 				return -ENODATA;
 		}
 
+		if (smb->chg_limited) {
+			val->intval = POWER_SUPPLY_CHARGE_TYPE_LONGLIFE;
+			break;
+		}
+
 		/*
 		 * We handle trickle and pre-charging the same, and taper
 		 * and none the same.
@@ -1465,6 +1492,14 @@ static int smb347_get_property_locked(struct power_supply *psy,
 		val->intval = ret;
 		break;
 
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+		val->intval = smb->chg_start;
+		break;
+
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		val->intval = smb->chg_end;
+		break;
+
 	default:
 		return -EINVAL;
 	}
@@ -1491,6 +1526,33 @@ static int smb347_get_property(struct power_supply *psy,
 	return ret;
 }
 
+static int smb347_set_property(struct power_supply *psy,
+			       enum power_supply_property prop,
+			       const union power_supply_propval *val)
+{
+	struct smb347_charger *smb = power_supply_get_drvdata(psy);
+
+	if (val->intval < 0 || val->intval > 100)
+		return -EINVAL;
+
+	mutex_lock(&smb->lock);
+	if (prop == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD)
+		smb->chg_start = val->intval;
+	else
+		smb->chg_end = val->intval;
+	mutex_unlock(&smb->lock);
+
+	mod_delayed_work(system_wq, &smb->batt_work, 0);
+	return 0;
+}
+
+static int smb347_property_is_writeable(struct power_supply *psy,
+					enum power_supply_property prop)
+{
+	return prop == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD ||
+	       prop == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
+}
+
 static enum power_supply_property smb347_properties[] = {
 	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_CHARGE_TYPE,
@@ -1499,6 +1561,8 @@ static enum power_supply_property smb347_properties[] = {
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
 	POWER_SUPPLY_PROP_CURRENT_MAX,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
 };
 
 static bool smb347_volatile_reg(struct device *dev, unsigned int reg)
@@ -1589,6 +1653,7 @@ static void smb347_dt_parse_dev_info(struct smb347_charger *smb)
 	smb->use_fg_temp = device_property_read_bool(dev,
 					"summit,use-fuel-gauge-temperature");
 	smb->batt_temp_zone = SMB347_BATT_NORMAL;
+	smb->chg_end = 100;
 	smb->batt_temp_limit[0] = smb->batt_temp_limit[1] = INT_MIN;
 	smb->batt_temp_limit[2] = smb->batt_temp_limit[3] = INT_MAX;
 
@@ -1841,6 +1906,8 @@ static const struct power_supply_desc smb347_mains_desc = {
 	.name		= "smb347-mains",
 	.type		= POWER_SUPPLY_TYPE_MAINS,
 	.get_property	= smb347_get_property,
+	.set_property	= smb347_set_property,
+	.property_is_writeable = smb347_property_is_writeable,
 	.properties	= smb347_properties,
 	.num_properties	= ARRAY_SIZE(smb347_properties),
 };
@@ -1849,6 +1916,8 @@ static const struct power_supply_desc smb347_usb_desc = {
 	.name		= "smb347-usb",
 	.type		= POWER_SUPPLY_TYPE_USB,
 	.get_property	= smb347_get_property,
+	.set_property	= smb347_set_property,
+	.property_is_writeable = smb347_property_is_writeable,
 	.properties	= smb347_properties,
 	.num_properties	= ARRAY_SIZE(smb347_properties),
 };
