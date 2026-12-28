@@ -238,6 +238,7 @@ static int max17042_charging_state(struct max17042_chip *chip)
 
 static int max17042_get_status(struct max17042_chip *chip, int *status)
 {
+	union power_supply_propval val;
 	int ret, charge_full, charge_now;
 	int avg_current;
 	u32 data;
@@ -288,6 +289,17 @@ static int max17042_get_status(struct max17042_chip *chip, int *status)
 
 	if ((charge_full - charge_now) <= MAX17042_FULL_THRESHOLD) {
 		*status = POWER_SUPPLY_STATUS_FULL;
+		return 0;
+	}
+
+	/* The charger knows whether it is charging or has terminated. */
+	if (!power_supply_get_property_from_supplier(chip->battery,
+						     POWER_SUPPLY_PROP_STATUS,
+						     &val) &&
+	    (val.intval == POWER_SUPPLY_STATUS_CHARGING ||
+	     val.intval == POWER_SUPPLY_STATUS_FULL ||
+	     val.intval == POWER_SUPPLY_STATUS_NOT_CHARGING)) {
+		*status = val.intval;
 		return 0;
 	}
 
