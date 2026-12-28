@@ -341,6 +341,7 @@
 			pinctrl-0 = <&ta_int_irq>;
 			pinctrl-names = "default";
 			ta-connected-gpios = <&gpx1 4 GPIO_ACTIVE_HIGH>;
+			usb-role-switch = <&hsotg>;
 			summit,enable-usb-charging;
 			summit,enable-charge-control = <SMB3XX_CHG_ENABLE_SW>;
 			summit,fast-voltage-threshold-microvolt = <2600000>;
@@ -776,6 +777,7 @@
 	vusb_d-supply = <&ldo15_reg>;
 	vusb_a-supply = <&ldo12_reg>;
 	dr_mode = "peripheral";
+	usb-role-switch;
 	status = "okay";
 };
 
