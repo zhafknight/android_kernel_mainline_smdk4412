@@ -206,6 +206,36 @@ static int max17042_get_temperature(struct max17042_chip *chip, int *temp)
 	return 0;
 }
 
+/* Values of the Android healthd charging_state attribute */
+enum max17042_charging_state {
+	MAX17042_CHARGING_NORMAL = 1,
+	MAX17042_CHARGING_TOO_COLD,
+	MAX17042_CHARGING_TOO_HOT,
+	MAX17042_CHARGING_LONG_LIFE,
+};
+
+static int max17042_charging_state(struct max17042_chip *chip)
+{
+	union power_supply_propval val;
+
+	if (!power_supply_get_property_from_supplier(chip->battery,
+						     POWER_SUPPLY_PROP_CHARGE_TYPE,
+						     &val) &&
+	    val.intval == POWER_SUPPLY_CHARGE_TYPE_LONGLIFE)
+		return MAX17042_CHARGING_LONG_LIFE;
+
+	if (!power_supply_get_property_from_supplier(chip->battery,
+						     POWER_SUPPLY_PROP_HEALTH,
+						     &val)) {
+		if (val.intval == POWER_SUPPLY_HEALTH_COLD)
+			return MAX17042_CHARGING_TOO_COLD;
+		if (val.intval == POWER_SUPPLY_HEALTH_HOT)
+			return MAX17042_CHARGING_TOO_HOT;
+	}
+
+	return MAX17042_CHARGING_NORMAL;
+}
+
 static int max17042_get_status(struct max17042_chip *chip, int *status)
 {
 	int ret, charge_full, charge_now;
@@ -219,6 +249,11 @@ static int max17042_get_status(struct max17042_chip *chip, int *status)
 	}
 	if (ret == 0) {
 		*status = POWER_SUPPLY_STATUS_DISCHARGING;
+		return 0;
+	}
+
+	if (max17042_charging_state(chip) != MAX17042_CHARGING_NORMAL) {
+		*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
 		return 0;
 	}
 
@@ -1213,6 +1248,21 @@ static const struct regmap_config max77759_fg_regmap_cfg = {
 	.cache_type = REGCACHE_NONE,
 };
 
+static ssize_t charging_state_show(struct device *dev,
+				   struct device_attribute *attr, char *buf)
+{
+	struct max17042_chip *chip = power_supply_get_drvdata(to_power_supply(dev));
+
+	return sysfs_emit(buf, "%d\n", max17042_charging_state(chip));
+}
+static DEVICE_ATTR_RO(charging_state);
+
+static struct attribute *max17042_attrs[] = {
+	&dev_attr_charging_state.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(max17042);
+
 static const struct power_supply_desc max17042_psy_desc = {
 	.name		= "max170xx_battery",
 	.type		= POWER_SUPPLY_TYPE_BATTERY,
@@ -1274,6 +1324,7 @@ static int max17042_probe(struct i2c_client *client, struct device *dev, int irq
 	dev_set_drvdata(dev, chip);
 	psy_cfg.drv_data = chip;
 	psy_cfg.fwnode = dev_fwnode(dev);
+	psy_cfg.attr_grp = max17042_groups;
 
 	/* When current is not measured,
 	 * CURRENT_NOW and CURRENT_AVG properties should be invisible. */
