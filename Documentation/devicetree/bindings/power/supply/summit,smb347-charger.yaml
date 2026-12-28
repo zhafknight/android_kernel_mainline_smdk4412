@@ -60,6 +60,12 @@ properties:
     type: boolean
     description: Use the USB input in high-current mode instead of USB500
 
+  summit,use-fuel-gauge-temperature:
+    type: boolean
+    description: The THERM input is unused. Apply the temperature limits of
+      the monitored battery in software, from the temperature reported by
+      the battery supplied by this charger.
+
   summit,charge-current-compensation-microamp:
     description: Charge current compensation (in uA)
 
