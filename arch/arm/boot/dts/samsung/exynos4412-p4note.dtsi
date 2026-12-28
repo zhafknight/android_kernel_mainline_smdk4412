@@ -230,6 +230,8 @@
 		precharge-current-microamp = <250000>;
 		charge-term-current-microamp = <250000>;
 		constant-charge-voltage-max-microvolt = <4200000>;
+		operating-range-celsius = <0 50>;
+		alert-celsius = <15 42>;
 	};
 
 	thermistor-ap {
@@ -292,7 +294,7 @@
 			monitored-battery = <&battery_cell>;
 			maxim,rsns-microohm = <10000>;
 			maxim,cold-temp = <0>;
-			maxim,over-heat-temp = <600>;
+			maxim,over-heat-temp = <500>;
 			maxim,dead-volt = <3400>;
 			maxim,over-volt = <4300>;
 		};
@@ -348,6 +350,7 @@
 			summit,chip-temperature-threshold-celsius = <130>;
 			summit,usb-current-limit-microamp = <2000000>;
 			summit,usb-high-current-mode;
+			summit,use-fuel-gauge-temperature;
 
 			monitored-battery = <&battery_cell>;
 		};
