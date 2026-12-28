@@ -13,6 +13,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/i2c.h>
@@ -22,6 +23,7 @@
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
+#include <linux/string.h>
 #include <linux/usb/role.h>
 #include <linux/workqueue.h>
 
@@ -32,6 +34,24 @@
 
 /* Use default factory programmed value for hard/soft temperature limit */
 #define SMB3XX_TEMP_USE_DEFAULT		-273
+#define SMB347_BATT_TEMP_HYST		20	/* 0.1 degC */
+#define SMB347_BATT_POLL_MS		30000
+
+enum smb347_batt_temp_zone {
+	SMB347_BATT_COLD,
+	SMB347_BATT_COOL,
+	SMB347_BATT_NORMAL,
+	SMB347_BATT_WARM,
+	SMB347_BATT_HOT,
+};
+
+static const int smb347_zone_health[] = {
+	[SMB347_BATT_COLD]	= POWER_SUPPLY_HEALTH_COLD,
+	[SMB347_BATT_COOL]	= POWER_SUPPLY_HEALTH_COOL,
+	[SMB347_BATT_NORMAL]	= POWER_SUPPLY_HEALTH_GOOD,
+	[SMB347_BATT_WARM]	= POWER_SUPPLY_HEALTH_WARM,
+	[SMB347_BATT_HOT]	= POWER_SUPPLY_HEALTH_HOT,
+};
 
 /*
  * Configuration registers. These are mirrored to volatile RAM and can be
@@ -219,6 +239,9 @@ struct smb347_charger {
 	struct gpio_desc	*ta_conn_gpio;
 	struct delayed_work	ta_work;
 	struct usb_role_switch	*role_sw;
+	struct delayed_work	batt_work;
+	struct notifier_block	psy_nb;
+	struct mutex		lock;
 	unsigned int		id;
 	bool			mains_online;
 	bool			usb_online;
@@ -238,6 +261,9 @@ struct smb347_charger {
 	int			hard_cold_temp_limit;
 	int			hard_hot_temp_limit;
 	bool			suspend_on_hard_temp_limit;
+	bool			use_fg_temp;
+	int			batt_temp_limit[4];
+	int			batt_temp_zone;
 	unsigned int		soft_temp_limit_compensation;
 	unsigned int		charge_current_compensation;
 	bool			use_mains;
@@ -444,7 +470,9 @@ static int smb347_start_stop_charging(struct smb347_charger *smb)
 	 * disable or enable the charging. We do it manually because it
 	 * depends on how the platform has configured the valid inputs.
 	 */
-	if (smb347_is_ps_online(smb)) {
+	if (smb347_is_ps_online(smb) &&
+	    smb->batt_temp_zone != SMB347_BATT_COLD &&
+	    smb->batt_temp_zone != SMB347_BATT_HOT) {
 		ret = smb347_charging_enable(smb);
 		if (ret < 0)
 			dev_err(smb->dev, "failed to enable charging\n");
@@ -463,8 +491,11 @@ static int smb347_set_charge_current(struct smb347_charger *smb)
 	int ret;
 
 	if (smb->max_charge_current) {
-		ret = current_to_hw(fcc_tbl[id], ARRAY_SIZE(fcc_tbl[id]),
-				    smb->max_charge_current);
+		unsigned int fcc = smb->max_charge_current;
+
+		if (smb->batt_temp_zone == SMB347_BATT_COOL)
+			fcc /= 2;
+		ret = current_to_hw(fcc_tbl[id], ARRAY_SIZE(fcc_tbl[id]), fcc);
 		if (ret < 0)
 			return ret;
 
@@ -556,6 +587,8 @@ static int smb347_set_voltage_limits(struct smb347_charger *smb)
 
 	if (smb->max_charge_voltage) {
 		ret = smb->max_charge_voltage;
+		if (smb->batt_temp_zone == SMB347_BATT_WARM)
+			ret -= 100000;
 
 		/* uV */
 		ret = clamp_val(ret, 3500000, 4500000) - 3500000;
@@ -999,11 +1032,124 @@ static inline int smb347_irq_disable(struct smb347_charger *smb)
 	return smb347_irq_set(smb, false);
 }
 
+struct smb347_batt {
+	const char *supplier;
+	int temp;
+};
+
+static int smb347_get_batt(struct power_supply *psy, void *data)
+{
+	struct smb347_batt *bt = data;
+	union power_supply_propval val;
+	size_t i;
+
+	for (i = 0; i < psy->num_supplies; i++)
+		if (!strcmp(psy->supplied_from[i], bt->supplier))
+			break;
+	if (i == psy->num_supplies)
+		return 0;
+
+	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_TEMP, &val))
+		bt->temp = val.intval;
+	return 1;
+}
+
+static int smb347_batt_temp_zone(struct smb347_charger *smb, int temp)
+{
+	int zone = SMB347_BATT_COLD;
+	int i, limit;
+
+	for (i = 0; i < ARRAY_SIZE(smb->batt_temp_limit); i++) {
+		limit = smb->batt_temp_limit[i];
+		/* Leave a zone only once past the hysteresis */
+		if (i < SMB347_BATT_NORMAL && i >= smb->batt_temp_zone)
+			limit += SMB347_BATT_TEMP_HYST;
+		else if (i >= SMB347_BATT_NORMAL && i < smb->batt_temp_zone)
+			limit -= SMB347_BATT_TEMP_HYST;
+		if (temp >= limit)
+			zone = i + 1;
+	}
+
+	return zone;
+}
+
+static void smb347_batt_work_fn(struct work_struct *work)
+{
+	static const char * const names[] = {
+		"cold", "cool", "normal", "warm", "hot",
+	};
+	struct smb347_charger *smb = container_of(work, struct smb347_charger,
+						  batt_work.work);
+	struct power_supply *supply = smb->usb ?: smb->mains;
+	struct smb347_batt bt = {
+		.supplier = supply->desc->name,
+		.temp = 250,
+	};
+	bool changed = false;
+	int zone;
+
+	if (!smb347_is_ps_online(smb))
+		return;
+
+	if (power_supply_for_each_psy(&bt, smb347_get_batt) > 0) {
+		mutex_lock(&smb->lock);
+		zone = smb->use_fg_temp ? smb347_batt_temp_zone(smb, bt.temp) :
+					  SMB347_BATT_NORMAL;
+		if (zone != smb->batt_temp_zone) {
+			dev_info(smb->dev, "battery %s%d.%d C: %s -> %s\n",
+				 bt.temp < 0 ? "-" : "", abs(bt.temp) / 10,
+				 abs(bt.temp) % 10, names[smb->batt_temp_zone],
+				 names[zone]);
+			smb->batt_temp_zone = zone;
+			if (!smb347_set_writable(smb, true, false)) {
+				smb347_set_charge_current(smb);
+				smb347_set_voltage_limits(smb);
+				smb347_set_writable(smb, false, false);
+			}
+			changed = true;
+		}
+
+		if (changed) {
+			smb347_start_stop_charging(smb);
+			power_supply_changed(supply);
+		}
+		mutex_unlock(&smb->lock);
+	}
+
+	if (smb->use_fg_temp)
+		schedule_delayed_work(&smb->batt_work,
+				      msecs_to_jiffies(SMB347_BATT_POLL_MS));
+}
+
+static int smb347_psy_notifier(struct notifier_block *nb, unsigned long event,
+			       void *data)
+{
+	struct smb347_charger *smb = container_of(nb, struct smb347_charger,
+						  psy_nb);
+	struct power_supply *psy = data, *supply = smb->usb ?: smb->mains;
+	size_t i;
+
+	if (event != PSY_EVENT_PROP_CHANGED || !smb347_is_ps_online(smb) ||
+	    !smb->use_fg_temp)
+		return NOTIFY_DONE;
+
+	for (i = 0; i < psy->num_supplies; i++) {
+		if (!strcmp(psy->supplied_from[i], supply->desc->name)) {
+			pm_wakeup_event(smb->dev, 500);
+			mod_delayed_work(system_wq, &smb->batt_work, 0);
+			break;
+		}
+	}
+
+	return NOTIFY_OK;
+}
+
 static void smb347_ta_work_fn(struct work_struct *work)
 {
 	struct smb347_charger *smb = container_of(work, struct smb347_charger,
 						  ta_work.work);
 
+	mutex_lock(&smb->lock);
 	smb347_update_ps_status(smb);
 	smb347_update_usb_role(smb);
 	if (smb347_is_ps_online(smb)) {
@@ -1014,6 +1160,8 @@ static void smb347_ta_work_fn(struct work_struct *work)
 	} else {
 		smb347_start_stop_charging(smb);
 	}
+	mutex_unlock(&smb->lock);
+	mod_delayed_work(system_wq, &smb->batt_work, 0);
 	if (smb->use_mains)
 		power_supply_changed(smb->mains);
 	if (smb->use_usb)
@@ -1282,6 +1430,12 @@ static int smb347_get_property_locked(struct power_supply *psy,
 		}
 		break;
 
+	case POWER_SUPPLY_PROP_HEALTH:
+		if (!smb->use_fg_temp || !smb347_is_ps_online(smb))
+			return -ENODATA;
+		val->intval = smb347_zone_health[smb->batt_temp_zone];
+		break;
+
 	case POWER_SUPPLY_PROP_ONLINE:
 		smb347_update_ps_status(smb);
 		if (psy->desc->type == POWER_SUPPLY_TYPE_USB)
@@ -1340,6 +1494,7 @@ static int smb347_get_property(struct power_supply *psy,
 static enum power_supply_property smb347_properties[] = {
 	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_CHARGE_TYPE,
+	POWER_SUPPLY_PROP_HEALTH,
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
@@ -1430,6 +1585,13 @@ static void smb347_dt_parse_dev_info(struct smb347_charger *smb)
 	smb->usb_hc_mode = device_property_read_bool(dev,
 					"summit,usb-high-current-mode");
 
+	/* Battery temperature from the fuel gauge, THERM input unused */
+	smb->use_fg_temp = device_property_read_bool(dev,
+					"summit,use-fuel-gauge-temperature");
+	smb->batt_temp_zone = SMB347_BATT_NORMAL;
+	smb->batt_temp_limit[0] = smb->batt_temp_limit[1] = INT_MIN;
+	smb->batt_temp_limit[2] = smb->batt_temp_limit[3] = INT_MAX;
+
 	/* Select charging control */
 	device_property_read_u32(dev, "summit,enable-charge-control",
 				 &smb->enable_control);
@@ -1470,6 +1632,19 @@ static int smb347_get_battery_info(struct smb347_charger *smb)
 
 	if (info->charge_term_current_ua != -EINVAL)
 		smb->termination_current = info->charge_term_current_ua;
+
+	if (smb->use_fg_temp) {
+		int *limit = smb->batt_temp_limit;
+
+		limit[0] = info->temp_min;
+		limit[1] = info->temp_alert_min;
+		limit[2] = info->temp_alert_max;
+		limit[3] = info->temp_max;
+		for (int i = 0; i < ARRAY_SIZE(smb->batt_temp_limit); i++)
+			if (limit[i] != INT_MIN && limit[i] != INT_MAX)
+				limit[i] *= 10;
+		return 0;
+	}
 
 	if (info->temp_alert_min != INT_MIN)
 		smb->soft_cold_temp_limit = info->temp_alert_min;
@@ -1720,7 +1895,12 @@ static int smb347_probe(struct i2c_client *client)
 	if (IS_ERR(smb->regmap))
 		return PTR_ERR(smb->regmap);
 
+	ret = devm_mutex_init(dev, &smb->lock);
+	if (ret)
+		return ret;
+
 	INIT_DELAYED_WORK(&smb->ta_work, smb347_ta_work_fn);
+	INIT_DELAYED_WORK(&smb->batt_work, smb347_batt_work_fn);
 	smb->ta_conn_gpio = devm_gpiod_get_optional(dev, "ta-connected",
 						    GPIOD_IN);
 	if (IS_ERR(smb->ta_conn_gpio))
@@ -1776,6 +1956,14 @@ static int smb347_probe(struct i2c_client *client)
 		return PTR_ERR(smb->usb_rdev);
 	}
 
+	smb->psy_nb.notifier_call = smb347_psy_notifier;
+	ret = power_supply_reg_notifier(&smb->psy_nb);
+	if (ret) {
+		smb347_irq_disable(smb);
+		return ret;
+	}
+	schedule_delayed_work(&smb->batt_work, 0);
+
 	return 0;
 }
 
@@ -1783,7 +1971,9 @@ static void smb347_remove(struct i2c_client *client)
 {
 	struct smb347_charger *smb = i2c_get_clientdata(client);
 
+	power_supply_unreg_notifier(&smb->psy_nb);
 	cancel_delayed_work_sync(&smb->ta_work);
+	cancel_delayed_work_sync(&smb->batt_work);
 	smb347_usb_vbus_regulator_disable(smb->usb_rdev);
 	smb347_irq_disable(smb);
 }
