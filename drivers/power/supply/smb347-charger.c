@@ -787,6 +787,11 @@ static int smb347_hw_init(struct smb347_charger *smb)
 				      CMD_B_USB_HC_MODE | CMD_B_USB500_MODE);
 		if (ret < 0)
 			goto fail;
+
+		/* Plug-in reloads the default of USB5/1/HC following the pin */
+		ret = regmap_clear_bits(smb->regmap, CFG_PIN, CFG_PIN_EN_CTRL);
+		if (ret < 0)
+			goto fail;
 	}
 
 	/*
