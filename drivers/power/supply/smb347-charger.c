@@ -22,6 +22,7 @@
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
+#include <linux/usb/role.h>
 #include <linux/workqueue.h>
 
 #include <dt-bindings/power/summit,smb347-charger.h>
@@ -212,6 +213,7 @@ struct smb347_charger {
 	struct regulator_dev	*usb_rdev;
 	struct gpio_desc	*ta_conn_gpio;
 	struct delayed_work	ta_work;
+	struct usb_role_switch	*role_sw;
 	unsigned int		id;
 	bool			mains_online;
 	bool			usb_online;
@@ -371,6 +373,13 @@ static int smb347_update_ps_status(struct smb347_charger *smb)
 static bool smb347_is_ps_online(struct smb347_charger *smb)
 {
 	return smb->usb_online || smb->mains_online;
+}
+
+static void smb347_update_usb_role(struct smb347_charger *smb)
+{
+	if (smb->role_sw)
+		usb_role_switch_set_role(smb->role_sw, smb347_is_ps_online(smb) ?
+					 USB_ROLE_DEVICE : USB_ROLE_NONE);
 }
 
 /**
@@ -920,6 +929,7 @@ static irqreturn_t smb347_interrupt(int irq, void *data)
 	 * was connected or disconnected.
 	 */
 	if (smb347_update_ps_status(smb) > 0) {
+		smb347_update_usb_role(smb);
 		smb347_start_stop_charging(smb);
 		if (smb->use_mains)
 			power_supply_changed(smb->mains);
@@ -985,6 +995,7 @@ static void smb347_ta_work_fn(struct work_struct *work)
 						  ta_work.work);
 
 	smb347_update_ps_status(smb);
+	smb347_update_usb_role(smb);
 	if (smb347_is_ps_online(smb)) {
 		/* The chip can lose its volatile settings without input power */
 		regcache_drop_region(smb->regmap, 0, SMB347_MAX_REGISTER);
@@ -1631,6 +1642,11 @@ static const struct regulator_desc smb347_usb_vbus_regulator_desc = {
 	.n_voltages	= 1,
 };
 
+static void smb347_put_role_sw(void *data)
+{
+	usb_role_switch_put(data);
+}
+
 static int smb347_probe(struct i2c_client *client)
 {
 	const struct i2c_device_id *id = i2c_client_get_device_id(client);
@@ -1661,6 +1677,14 @@ static int smb347_probe(struct i2c_client *client)
 	if (IS_ERR(smb->ta_conn_gpio))
 		return PTR_ERR(smb->ta_conn_gpio);
 
+	smb->role_sw = usb_role_switch_get(dev);
+	if (IS_ERR(smb->role_sw))
+		return dev_err_probe(dev, PTR_ERR(smb->role_sw),
+				     "failed to get USB role switch\n");
+	ret = devm_add_action_or_reset(dev, smb347_put_role_sw, smb->role_sw);
+	if (ret)
+		return ret;
+
 	mains_usb_cfg.drv_data = smb;
 	mains_usb_cfg.fwnode = dev_fwnode(dev);
 	if (smb->use_mains) {
@@ -1688,6 +1712,8 @@ static int smb347_probe(struct i2c_client *client)
 	ret = smb347_irq_init(smb, client);
 	if (ret)
 		return ret;
+
+	smb347_update_usb_role(smb);
 
 	usb_rdev_cfg.dev = dev;
 	usb_rdev_cfg.driver_data = smb;
