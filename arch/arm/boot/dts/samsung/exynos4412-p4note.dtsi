@@ -723,6 +723,10 @@
 	status = "okay";
 };
 
+&mdnie {
+	status = "okay";
+};
+
 &fimd {
 	samsung,bus-devfreq = <&bus_dmc>, <&bus_leftbus>;
 	samsung,bus-qos-regs = <0x11600400 0x11200400>;
@@ -733,6 +737,7 @@
 	status = "okay";
 
 	samsung,invert-vclk;
+	samsung,mdnie = <&mdnie>;
 
 	port@3 {
 		reg = <3>;
