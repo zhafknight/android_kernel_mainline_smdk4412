@@ -34,6 +34,7 @@
 #include "exynos_drm_crtc.h"
 #include "exynos_drm_drv.h"
 #include "exynos_drm_fb.h"
+#include "exynos_drm_mdnie.h"
 #include "exynos_drm_plane.h"
 
 /*
@@ -95,6 +96,10 @@
 
 /* FIMD has totally five hardware windows. */
 #define WINDOWS_NR	5
+
+/* LCDBLK_CFG: FIMD0 -> mDNIe -> IELCD instead of FIMD0 -> pads */
+#define MDNIE_PATH_MASK	(BIT(13) | BIT(12) | (0x3 << 10) | BIT(1) | BIT(0))
+#define MDNIE_PATH_SEL	BIT(0)
 
 /* HW trigger flag on i80 panel. */
 #define I80_HW_TRG     (1 << 1)
@@ -219,6 +224,7 @@ struct fimd_context {
 	const struct fimd_driver_data *driver_data;
 	struct drm_encoder *encoder;
 	struct exynos_drm_clk		dp_clk;
+	struct exynos_mdnie		*mdnie;
 };
 
 static const struct of_device_id fimd_driver_dt_match[] = {
@@ -584,8 +590,14 @@ static void fimd_commit(struct exynos_drm_crtc *crtc)
 	if (driver_data->has_vidoutcon)
 		writel(ctx->vidout_con, timing_base + VIDOUT_CON);
 
-	/* set bypass selection */
-	if (ctx->sysreg && regmap_update_bits(ctx->sysreg,
+	if (ctx->mdnie) {
+		if (regmap_update_bits(ctx->sysreg, driver_data->lcdblk_offset,
+				       MDNIE_PATH_MASK, MDNIE_PATH_SEL)) {
+			DRM_DEV_ERROR(ctx->dev, "Failed to select mDNIe path.\n");
+			return;
+		}
+		writel(DP_MIE_CLK_MIE_ENABLE, ctx->regs + DP_MIE_CLKCON);
+	} else if (ctx->sysreg && regmap_update_bits(ctx->sysreg,
 				driver_data->lcdblk_offset,
 				0x1 << driver_data->lcdblk_bypass_shift,
 				0x1 << driver_data->lcdblk_bypass_shift)) {
@@ -628,6 +640,9 @@ static void fimd_commit(struct exynos_drm_crtc *crtc)
 
 	if (ctx->clkdiv > 1)
 		val |= VIDCON0_CLKVAL_F(ctx->clkdiv - 1) | VIDCON0_CLKDIR;
+
+	exynos_mdnie_enable(ctx->mdnie, timing_base, val,
+			    clk_get_rate(ctx->lcd_clk));
 
 	writel(val, ctx->regs + VIDCON0);
 }
@@ -1263,6 +1278,8 @@ static void fimd_atomic_disable(struct exynos_drm_crtc *crtc)
 	fimd_wait_for_vblank(crtc);
 	fimd_disable_vblank(crtc);
 
+	exynos_mdnie_disable(ctx->mdnie);
+
 	writel(0, ctx->regs + VIDCON0);
 
 	cancel_delayed_work_sync(&ctx->frame_check_work);
@@ -1585,6 +1602,15 @@ static int fimd_probe(struct platform_device *pdev)
 	if (IS_ERR(ctx->encoder))
 		return PTR_ERR(ctx->encoder);
 
+	if (ctx->sysreg && !ctx->i80_if) {
+		ctx->mdnie = exynos_mdnie_get(dev);
+		if (IS_ERR(ctx->mdnie)) {
+			dev_warn(dev, "mDNIe unavailable (%pe), using bypass\n",
+				 ctx->mdnie);
+			ctx->mdnie = NULL;
+		}
+	}
+
 	pm_runtime_enable(dev);
 
 	ret = component_add(dev, &fimd_component_ops);
@@ -1595,15 +1621,19 @@ static int fimd_probe(struct platform_device *pdev)
 
 err_disable_pm_runtime:
 	pm_runtime_disable(dev);
+	exynos_mdnie_put(ctx->mdnie);
 
 	return ret;
 }
 
 static void fimd_remove(struct platform_device *pdev)
 {
+	struct fimd_context *ctx = platform_get_drvdata(pdev);
+
 	pm_runtime_disable(&pdev->dev);
 
 	component_del(&pdev->dev, &fimd_component_ops);
+	exynos_mdnie_put(ctx->mdnie);
 }
 
 static int exynos_fimd_suspend(struct device *dev)

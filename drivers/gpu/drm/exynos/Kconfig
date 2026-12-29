@@ -25,6 +25,13 @@ config DRM_EXYNOS_FIMD
 	help
 	  Choose this option if you want to use Exynos FIMD for DRM.
 
+config DRM_EXYNOS_MDNIE
+	bool "mDNIe image enhancer"
+	depends on DRM_EXYNOS_FIMD
+	help
+	  Route the FIMD0 output through the Exynos4412 mDNIe and IELCD
+	  blocks for hardware colour tuning, exposed in /sys/class/mdnie.
+
 config DRM_EXYNOS5433_DECON
 	bool "DECON on Exynos5433"
 	help
