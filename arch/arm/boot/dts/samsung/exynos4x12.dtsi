@@ -293,6 +293,17 @@
 			clock-names = "aclk200", "aclk400_mcuisp";
 		};
 
+		mdnie: image-enhancer@11ca0000 {
+			compatible = "samsung,exynos4412-mdnie";
+			reg = <0x11ca0000 0x1000>, <0x11c40000 0x8000>;
+			reg-names = "mdnie", "ielcd";
+			clocks = <&clock CLK_MDNIE0>, <&clock CLK_SCLK_MDNIE0>,
+				 <&clock CLK_MOUT_MPLL_USER_T>;
+			clock-names = "mdnie", "sclk_mdnie", "mpll";
+			power-domains = <&pd_lcd0>;
+			status = "disabled";
+		};
+
 		timer@10050000 {
 			compatible = "samsung,exynos4412-mct";
 			reg = <0x10050000 0x800>;
