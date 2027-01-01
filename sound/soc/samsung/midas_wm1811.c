@@ -12,6 +12,7 @@
 #include <linux/input-event-codes.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/regmap.h>
 #include <sound/jack.h>
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
@@ -339,6 +340,7 @@ static int midas_voice_hw_params(struct snd_pcm_substream *substream,
 	struct midas_priv *priv = snd_soc_card_get_drvdata(card);
 	struct snd_soc_dai *aif2_dai = snd_soc_rtd_to_codec(rtd, 0);
 	unsigned int rate = params_rate(params);
+	unsigned int status;
 	int ret;
 
 	if (priv->voice_rate == rate)
@@ -354,10 +356,17 @@ static int midas_voice_hw_params(struct snd_pcm_substream *substream,
 		return ret;
 	}
 
-	if (!(snd_soc_component_read(aif2_dai->component,
-				     WM8994_INTERRUPT_RAW_STATUS_2) &
-	      WM8994_FLL2_LOCK_STS)) {
-		dev_info(card->dev, "No modem clock, using MCLK1 for FLL2\n");
+	/* The modem may start driving BCLK just after hw_params. */
+	ret = regmap_read_poll_timeout(aif2_dai->component->regmap,
+				       WM8994_INTERRUPT_RAW_STATUS_2,
+				       status, status & WM8994_FLL2_LOCK_STS,
+				       1000, 20000);
+	if (!ret) {
+		dev_info(card->dev, "FLL2 locked to modem BCLK (configured %u Hz)\n",
+			 rate * 32);
+	} else {
+		dev_warn(card->dev, "No FLL2 lock on modem BCLK (%d), using MCLK1\n",
+			 ret);
 		ret = snd_soc_dai_set_pll(aif2_dai, WM8994_FLL2,
 					  WM8994_FLL_SRC_MCLK1, MCLK1_RATE,
 					  rate * 256);
