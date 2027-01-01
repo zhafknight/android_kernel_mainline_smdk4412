@@ -464,7 +464,7 @@ static inline int smb347_charging_disable(struct smb347_charger *smb)
 	return smb347_charging_set(smb, false);
 }
 
-static int smb347_start_stop_charging(struct smb347_charger *smb)
+static int smb347_start_stop_charging(struct smb347_charger *smb, bool limited)
 {
 	int ret;
 
@@ -473,16 +473,16 @@ static int smb347_start_stop_charging(struct smb347_charger *smb)
 	 * disable or enable the charging. We do it manually because it
 	 * depends on how the platform has configured the valid inputs.
 	 */
-	if (smb347_is_ps_online(smb) && !smb->chg_limited &&
+	if (smb347_is_ps_online(smb) && !limited &&
 	    smb->batt_temp_zone != SMB347_BATT_COLD &&
 	    smb->batt_temp_zone != SMB347_BATT_HOT) {
 		ret = smb347_charging_enable(smb);
 		if (ret < 0)
-			dev_err(smb->dev, "failed to enable charging\n");
+			dev_err(smb->dev, "failed to enable charging: %d\n", ret);
 	} else {
 		ret = smb347_charging_disable(smb);
 		if (ret < 0)
-			dev_err(smb->dev, "failed to disable charging\n");
+			dev_err(smb->dev, "failed to disable charging: %d\n", ret);
 	}
 
 	return ret;
@@ -884,7 +884,7 @@ static int smb347_hw_init(struct smb347_charger *smb)
 	if (ret < 0)
 		goto fail;
 
-	ret = smb347_start_stop_charging(smb);
+	ret = smb347_start_stop_charging(smb, smb->chg_limited);
 
 fail:
 	smb347_set_writable(smb, false, false);
@@ -976,7 +976,7 @@ static irqreturn_t smb347_interrupt(int irq, void *data)
 	 */
 	if (smb347_update_ps_status(smb) > 0) {
 		smb347_update_usb_role(smb);
-		smb347_start_stop_charging(smb);
+		smb347_start_stop_charging(smb, smb->chg_limited);
 		if (smb->use_mains)
 			power_supply_changed(smb->mains);
 		if (smb->use_usb)
@@ -1092,8 +1092,8 @@ static void smb347_batt_work_fn(struct work_struct *work)
 		.temp = 250,
 		.capacity = -1,
 	};
-	bool limited, changed = false;
-	int zone;
+	bool limited, limit_changed, changed = false;
+	int zone, ret;
 
 	if (!smb347_is_ps_online(smb))
 		return;
@@ -1116,28 +1116,32 @@ static void smb347_batt_work_fn(struct work_struct *work)
 			changed = true;
 		}
 
+		/* Userspace writes the stop and restart thresholds separately. */
 		limited = smb->chg_limited;
-		if (smb->chg_end >= 100 || (bt.capacity >= 0 &&
-					    bt.capacity <= smb->chg_start))
+		if (smb->chg_end >= 100)
 			limited = false;
 		else if (bt.capacity >= (int)smb->chg_end)
 			limited = true;
-		if (limited != smb->chg_limited) {
-			dev_info(smb->dev, "battery %d%%: charging %s at %u%%\n",
-				 bt.capacity, limited ? "held" : "resumed",
-				 limited ? smb->chg_end : smb->chg_start);
-			smb->chg_limited = limited;
-			changed = true;
-		}
+		else if (bt.capacity >= 0 && bt.capacity <= smb->chg_start)
+			limited = false;
 
-		if (changed) {
-			smb347_start_stop_charging(smb);
-			power_supply_changed(supply);
+		limit_changed = limited != smb->chg_limited;
+		if (changed || limit_changed) {
+			ret = smb347_start_stop_charging(smb, limited);
+			if (!ret && limit_changed) {
+				dev_info(smb->dev, "battery %d%%: charging %s at %u%%\n",
+					 bt.capacity, limited ? "held" : "resumed",
+					 limited ? smb->chg_end : smb->chg_start);
+				smb->chg_limited = limited;
+				changed = true;
+			}
 		}
+		if (changed)
+			power_supply_changed(supply);
 		mutex_unlock(&smb->lock);
 	}
 
-	if (smb->use_fg_temp || smb->chg_end < 100)
+	if (smb->use_fg_temp || smb->chg_end < 100 || smb->chg_limited)
 		schedule_delayed_work(&smb->batt_work,
 				      msecs_to_jiffies(SMB347_BATT_POLL_MS));
 }
@@ -1180,7 +1184,7 @@ static void smb347_ta_work_fn(struct work_struct *work)
 			dev_err(smb->dev, "failed to set up the charger\n");
 	} else {
 		smb->chg_limited = false;
-		smb347_start_stop_charging(smb);
+		smb347_start_stop_charging(smb, false);
 	}
 	mutex_unlock(&smb->lock);
 	mod_delayed_work(system_wq, &smb->batt_work, 0);
@@ -1568,6 +1572,8 @@ static enum power_supply_property smb347_properties[] = {
 static bool smb347_volatile_reg(struct device *dev, unsigned int reg)
 {
 	switch (reg) {
+	/* Read back the command register so failed writes can be retried. */
+	case CMD_A:
 	case IRQSTAT_A:
 	case IRQSTAT_C:
 	case IRQSTAT_D:
@@ -1878,7 +1884,7 @@ static int smb347_usb_vbus_regulator_disable(struct regulator_dev *rdev)
 		}
 	}
 
-	smb347_start_stop_charging(smb);
+	smb347_start_stop_charging(smb, smb->chg_limited);
 done:
 	smb347_set_writable(smb, false, true);
 
