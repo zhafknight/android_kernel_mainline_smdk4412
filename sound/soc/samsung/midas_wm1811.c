@@ -38,6 +38,8 @@ struct midas_priv {
 	unsigned int aif1_rate;
 	unsigned int voice_rate;
 	unsigned int voice_users;
+	bool aif2_master;
+	bool voice_master;
 
 	struct snd_soc_jack headset_jack;
 	struct snd_soc_jack hdmi_jack;
@@ -317,7 +319,15 @@ static void midas_voice_stop(struct snd_soc_pcm_runtime *rtd)
 	if (ret < 0)
 		dev_err(rtd->card->dev, "Unable to stop FLL2: %d\n", ret);
 
+	ret = snd_soc_dai_set_fmt(aif2_dai, SND_SOC_DAIFMT_I2S |
+				  SND_SOC_DAIFMT_NB_NF |
+				  SND_SOC_DAIFMT_CBC_CFC);
+	if (ret < 0)
+		dev_err(rtd->card->dev, "Unable to reset AIF2 to slave: %d\n",
+			ret);
+
 	priv->voice_rate = 0;
+	priv->voice_master = false;
 }
 
 static void midas_voice_shutdown(struct snd_pcm_substream *substream)
@@ -340,33 +350,26 @@ static int midas_voice_hw_params(struct snd_pcm_substream *substream,
 	struct midas_priv *priv = snd_soc_card_get_drvdata(card);
 	struct snd_soc_dai *aif2_dai = snd_soc_rtd_to_codec(rtd, 0);
 	unsigned int rate = params_rate(params);
-	unsigned int status;
+	bool master = priv->aif2_master;
+	unsigned int dai_fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF |
+			       (master ? SND_SOC_DAIFMT_CBP_CFP
+				       : SND_SOC_DAIFMT_CBC_CFC);
 	int ret;
 
-	if (priv->voice_rate == rate)
+	if (priv->voice_rate == rate && priv->voice_master == master)
 		return 0;
 
 	midas_voice_stop(rtd);
 
-	/* The modem provides BCLK (32 fs) and LRCLK */
-	ret = snd_soc_dai_set_pll(aif2_dai, WM8994_FLL2, WM8994_FLL_SRC_BCLK,
-				  rate * 32, rate * 256);
+	ret = snd_soc_dai_set_fmt(aif2_dai, dai_fmt);
 	if (ret < 0) {
-		dev_err(card->dev, "Failed to set FLL2 rate: %d\n", ret);
+		dev_err(card->dev, "Failed to set AIF2 %s format: %d\n",
+			master ? "master" : "slave", ret);
 		return ret;
 	}
 
-	/* The modem may start driving BCLK just after hw_params. */
-	ret = regmap_read_poll_timeout(aif2_dai->component->regmap,
-				       WM8994_INTERRUPT_RAW_STATUS_2,
-				       status, status & WM8994_FLL2_LOCK_STS,
-				       1000, 20000);
-	if (!ret) {
-		dev_info(card->dev, "FLL2 locked to modem BCLK (configured %u Hz)\n",
-			 rate * 32);
-	} else {
-		dev_warn(card->dev, "No FLL2 lock on modem BCLK (%d), using MCLK1\n",
-			 ret);
+	if (master) {
+		/* Drive BCLK/LRCLK on AIF2/AIF3 for Bluetooth SCO without modem */
 		ret = snd_soc_dai_set_pll(aif2_dai, WM8994_FLL2,
 					  WM8994_FLL_SRC_MCLK1, MCLK1_RATE,
 					  rate * 256);
@@ -374,9 +377,42 @@ static int midas_voice_hw_params(struct snd_pcm_substream *substream,
 			dev_err(card->dev, "Failed to set FLL2 rate: %d\n", ret);
 			return ret;
 		}
+	} else {
+		unsigned int status;
+
+		/* The modem provides BCLK (32 fs) and LRCLK */
+		ret = snd_soc_dai_set_pll(aif2_dai, WM8994_FLL2,
+					  WM8994_FLL_SRC_BCLK,
+					  rate * 32, rate * 256);
+		if (ret < 0) {
+			dev_err(card->dev, "Failed to set FLL2 rate: %d\n", ret);
+			return ret;
+		}
+
+		/* The modem may start driving BCLK just after hw_params. */
+		ret = regmap_read_poll_timeout(aif2_dai->component->regmap,
+					       WM8994_INTERRUPT_RAW_STATUS_2,
+					       status, status & WM8994_FLL2_LOCK_STS,
+					       1000, 20000);
+		if (!ret) {
+			dev_info(card->dev, "FLL2 locked to modem BCLK (configured %u Hz)\n",
+				 rate * 32);
+		} else {
+			dev_warn(card->dev, "No FLL2 lock on modem BCLK (%d), using MCLK1\n",
+				 ret);
+			ret = snd_soc_dai_set_pll(aif2_dai, WM8994_FLL2,
+						  WM8994_FLL_SRC_MCLK1,
+						  MCLK1_RATE, rate * 256);
+			if (ret < 0) {
+				dev_err(card->dev,
+					"Failed to set FLL2 rate: %d\n", ret);
+				return ret;
+			}
+		}
 	}
 
 	priv->voice_rate = rate;
+	priv->voice_master = master;
 
 	ret = snd_soc_dai_set_sysclk(aif2_dai, WM8994_SYSCLK_FLL2, rate * 256,
 				     SND_SOC_CLOCK_IN);
@@ -465,6 +501,42 @@ static int midas_line_set(struct snd_soc_dapm_widget *w,
 	return 0;
 }
 
+static const char * const midas_aif2_mode_text[] = {
+	"Slave", "Master",
+};
+
+static const struct soc_enum midas_aif2_mode_enum =
+	SOC_ENUM_SINGLE_EXT(ARRAY_SIZE(midas_aif2_mode_text),
+			    midas_aif2_mode_text);
+
+static int midas_get_aif2_mode(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_card *card = snd_kcontrol_chip(kcontrol);
+	struct midas_priv *priv = snd_soc_card_get_drvdata(card);
+
+	ucontrol->value.enumerated.item[0] = priv->aif2_master ? 1 : 0;
+	return 0;
+}
+
+static int midas_set_aif2_mode(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_card *card = snd_kcontrol_chip(kcontrol);
+	struct midas_priv *priv = snd_soc_card_get_drvdata(card);
+	bool master;
+
+	if (ucontrol->value.enumerated.item[0] >= ARRAY_SIZE(midas_aif2_mode_text))
+		return -EINVAL;
+
+	master = ucontrol->value.enumerated.item[0] != 0;
+	if (priv->aif2_master == master)
+		return 0;
+
+	priv->aif2_master = master;
+	return 1;
+}
+
 static const struct snd_kcontrol_new midas_controls[] = {
 	SOC_DAPM_PIN_SWITCH("HP"),
 
@@ -479,6 +551,9 @@ static const struct snd_kcontrol_new midas_controls[] = {
 	SOC_DAPM_PIN_SWITCH("Headset Mic"),
 
 	SOC_DAPM_PIN_SWITCH("FM In"),
+
+	SOC_ENUM_EXT("AIF2 Mode", midas_aif2_mode_enum,
+		     midas_get_aif2_mode, midas_set_aif2_mode),
 };
 
 static const struct snd_soc_dapm_widget midas_dapm_widgets[] = {
