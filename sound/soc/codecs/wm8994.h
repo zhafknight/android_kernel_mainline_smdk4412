@@ -89,6 +89,7 @@ struct wm8994_priv {
 	int channels[2];
 	struct wm8994_fll_config fll[2], fll_suspend[2];
 	struct completion fll_locked[2];
+	struct work_struct clk_sys_work;
 	bool fll_locked_irq;
 	bool fll_byp;
 	bool clk_has_run;

@@ -212,9 +212,16 @@ static int configure_aif_clock(struct snd_soc_component *component, int aif)
 	return 0;
 }
 
+static void wm8994_clk_sys_work(struct work_struct *work)
+{
+	struct wm8994_priv *wm8994 = container_of(work, struct wm8994_priv,
+						  clk_sys_work);
+
+	snd_soc_dapm_sync(snd_soc_component_to_dapm(wm8994->hubs.component));
+}
+
 static int configure_clock(struct snd_soc_component *component)
 {
-	struct snd_soc_dapm_context *dapm = snd_soc_component_to_dapm(component);
 	struct wm8994_priv *wm8994 = snd_soc_component_get_drvdata(component);
 	int change, new;
 
@@ -222,10 +229,10 @@ static int configure_clock(struct snd_soc_component *component)
 	configure_aif_clock(component, 0);
 	configure_aif_clock(component, 1);
 
-	/* Then switch CLK_SYS over to the higher of them; a change
-	 * can only happen as a result of a clocking change which can
-	 * only be made outside of DAPM so we can safely redo the
-	 * clocking.
+	/* Then switch CLK_SYS over to the higher of them. This can be
+	 * invoked from inside DAPM (e.g. clk_sys_event or machine
+	 * set_bias_level), so defer snd_soc_dapm_sync() to a workqueue
+	 * instead of taking dapm_mutex recursively.
 	 */
 
 	/* If they're equal it doesn't matter which is used */
@@ -242,7 +249,7 @@ static int configure_clock(struct snd_soc_component *component)
 	change = snd_soc_component_update_bits(component, WM8994_CLOCKING_1,
 				     WM8994_SYSCLK_SRC, new);
 	if (change)
-		snd_soc_dapm_sync(dapm);
+		queue_work(system_power_efficient_wq, &wm8994->clk_sys_work);
 
 	wm8958_micd_set_rate(component);
 
@@ -4161,6 +4168,7 @@ static int wm8994_component_probe(struct snd_soc_component *component)
 	wm8994->hubs.component = component;
 
 	mutex_init(&wm8994->accdet_lock);
+	INIT_WORK(&wm8994->clk_sys_work, wm8994_clk_sys_work);
 	INIT_DELAYED_WORK(&wm8994->jackdet_bootstrap,
 			  wm1811_jackdet_bootstrap);
 	INIT_DELAYED_WORK(&wm8994->open_circuit_work,
@@ -4606,6 +4614,7 @@ static void wm8994_component_remove(struct snd_soc_component *component)
 			free_irq(wm8994->micdet_irq, wm8994);
 		break;
 	}
+	cancel_work_sync(&wm8994->clk_sys_work);
 	release_firmware(wm8994->mbc);
 	release_firmware(wm8994->mbc_vss);
 	release_firmware(wm8994->enh_eq);
