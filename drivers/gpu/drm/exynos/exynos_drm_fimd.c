@@ -1233,16 +1233,18 @@ static void fimd_disable_plane(struct exynos_drm_crtc *crtc,
 static void fimd_atomic_enable(struct exynos_drm_crtc *crtc)
 {
 	struct fimd_context *ctx = crtc->ctx;
+	int ret;
 
 	if (!ctx->suspended)
 		return;
 
-	ctx->suspended = false;
-
-	if (pm_runtime_resume_and_get(ctx->dev) < 0) {
-		dev_warn(ctx->dev, "failed to enable FIMD device.\n");
+	ret = pm_runtime_resume_and_get(ctx->dev);
+	if (ret < 0) {
+		dev_err(ctx->dev, "failed to resume FIMD device: %d\n", ret);
 		return;
 	}
+
+	ctx->suspended = false;
 
 	/* the first frames after wake-up compete with the whole system resuming */
 	fimd_bus_boost_set(ctx, true);
@@ -1660,10 +1662,11 @@ static int exynos_fimd_resume(struct device *dev)
 	}
 
 	ret = clk_prepare_enable(ctx->lcd_clk);
-	if  (ret < 0) {
+	if (ret < 0) {
 		DRM_DEV_ERROR(dev,
 			      "Failed to prepare_enable the lcd clk [%d]\n",
 			      ret);
+		clk_disable_unprepare(ctx->bus_clk);
 		return ret;
 	}
 
