@@ -148,6 +148,7 @@ struct bcm_device {
 	bool			no_uart_clock_set;
 	bool			use_autobaud_mode;
 	u8			pcm_int_params[5];
+	u8			i2spcm_int_params[4];
 	u32			max_autobaud_speed;
 };
 
@@ -632,6 +633,14 @@ static int bcm_setup(struct hci_uart *hu)
 
 		memcpy(&params, bcm->dev->pcm_int_params, 5);
 		btbcm_write_pcm_int_params(hu->hdev, &params);
+	}
+
+	/* I2S/PCM interface parameters if provided */
+	if (bcm->dev && bcm->dev->i2spcm_int_params[0] != 0xff) {
+		struct bcm_set_i2spcm_int_params params;
+
+		memcpy(&params, bcm->dev->i2spcm_int_params, sizeof(params));
+		btbcm_write_i2spcm_int_params(hu->hdev, &params);
 	}
 
 	err = btbcm_finalize(hu->hdev, &fw_load_done, use_autobaud_mode);
@@ -1228,6 +1237,8 @@ static int bcm_of_probe(struct bcm_device *bdev)
 	device_property_read_u32(bdev->dev, "max-speed", &bdev->oper_speed);
 	device_property_read_u8_array(bdev->dev, "brcm,bt-pcm-int-params",
 				      bdev->pcm_int_params, 5);
+	device_property_read_u8_array(bdev->dev, "brcm,bt-i2spcm-int-params",
+				      bdev->i2spcm_int_params, 4);
 	bdev->irq = of_irq_get_byname(bdev->dev->of_node, "host-wakeup");
 	bdev->irq_active_low = irq_get_trigger_type(bdev->irq)
 			     & (IRQ_TYPE_EDGE_FALLING | IRQ_TYPE_LEVEL_LOW);
@@ -1253,6 +1264,7 @@ static int bcm_probe(struct platform_device *pdev)
 
 	/* Initialize routing field to an unused value */
 	dev->pcm_int_params[0] = 0xff;
+	dev->i2spcm_int_params[0] = 0xff;
 
 	if (has_acpi_companion(&pdev->dev)) {
 		ret = bcm_acpi_probe(dev);
@@ -1521,6 +1533,7 @@ static int bcm_serdev_probe(struct serdev_device *serdev)
 
 	/* Initialize routing field to an unused value */
 	bcmdev->pcm_int_params[0] = 0xff;
+	bcmdev->i2spcm_int_params[0] = 0xff;
 
 	if (has_acpi_companion(&serdev->dev))
 		err = bcm_acpi_probe(bcmdev);
