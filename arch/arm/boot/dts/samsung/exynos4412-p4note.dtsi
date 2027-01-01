@@ -2057,6 +2057,8 @@
 		host-wakeup-gpios = <&gpx2 6 GPIO_ACTIVE_HIGH>;
 		clocks = <&max77686 MAX77686_CLK_PMIC>;
 		clock-names = "lpo";
+		brcm,bt-pcm-int-params = [00 01 00 00 00];
+		brcm,bt-i2spcm-int-params = [01 00 00 01];
 	};
 };
 
