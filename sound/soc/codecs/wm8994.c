@@ -1977,7 +1977,7 @@ static const struct snd_soc_dapm_route intercon[] = {
 	{ "AIF2DAC Mux", "AIF3DACDAT", "AIF3DACDAT" },
 	{ "AIF2ADC Mux", "AIF2ADCDAT", "AIF2ADCL" },
 	{ "AIF2ADC Mux", "AIF2ADCDAT", "AIF2ADCR" },
-	{ "AIF2ADC Mux", "AIF3DACDAT", "AIF3ADCDAT" },
+	{ "AIF2ADC Mux", "AIF3DACDAT", "AIF3DACDAT" },
 
 	/* DAC1 inputs */
 	{ "DAC1L Mixer", "AIF2 Switch", "AIF2DACL" },
