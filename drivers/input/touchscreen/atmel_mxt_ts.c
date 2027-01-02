@@ -1513,7 +1513,7 @@ static int mxt_acquire_irq(struct mxt_data *data)
 static int mxt_soft_reset(struct mxt_data *data)
 {
 	struct device *dev = &data->client->dev;
-	int ret = 0;
+	int ret;
 
 	dev_info(dev, "Resetting device\n");
 
@@ -1530,14 +1530,12 @@ static int mxt_soft_reset(struct mxt_data *data)
 	/* Ignore CHG line for 100ms after reset */
 	msleep(MXT_RESET_INVALID_CHG);
 
-	mxt_acquire_irq(data);
-
-	ret = mxt_wait_for_completion(data, &data->reset_completion,
-				      MXT_RESET_TIMEOUT);
+	ret = mxt_acquire_irq(data);
 	if (ret)
 		return ret;
 
-	return 0;
+	return mxt_wait_for_completion(data, &data->reset_completion,
+				       MXT_RESET_TIMEOUT);
 }
 
 static void mxt_update_crc(struct mxt_data *data, u8 cmd, u8 value)
@@ -3318,33 +3316,47 @@ static struct attribute *mxt_attrs[] = {
 
 ATTRIBUTE_GROUPS(mxt);
 
-static void mxt_start(struct mxt_data *data)
+static int mxt_start(struct mxt_data *data)
 {
+	int error;
+
 	mxt_wakeup_toggle(data->client, true, false);
 
 	switch (data->suspend_mode) {
 	case MXT_SUSPEND_T9_CTRL:
-		mxt_soft_reset(data);
+		error = mxt_soft_reset(data);
+		if (error)
+			break;
 
 		/* Touch enable */
 		/* 0x83 = SCANEN | RPTEN | ENABLE */
-		mxt_write_object(data,
-				MXT_TOUCH_MULTI_T9, MXT_T9_CTRL, 0x83);
+		error = mxt_write_object(data, MXT_TOUCH_MULTI_T9, MXT_T9_CTRL,
+					 0x83);
 		break;
 
 	case MXT_SUSPEND_RESET:
 		/* mXT1664S fw 1.0 does not resume sensing from deep sleep */
-		mxt_soft_reset(data);
-		mxt_set_t7_power_cfg(data, MXT_POWER_CFG_RUN);
+		error = mxt_soft_reset(data);
+		if (!error)
+			error = mxt_set_t7_power_cfg(data, MXT_POWER_CFG_RUN);
 		break;
 
 	case MXT_SUSPEND_DEEP_SLEEP:
 	default:
-		mxt_set_t7_power_cfg(data, MXT_POWER_CFG_RUN);
+		error = mxt_set_t7_power_cfg(data, MXT_POWER_CFG_RUN);
+		if (error)
+			break;
 
 		/* Recalibrate since chip has been in deep sleep */
-		mxt_t6_command(data, MXT_COMMAND_CALIBRATE, 1, false);
+		error = mxt_t6_command(data, MXT_COMMAND_CALIBRATE, 1, false);
 		break;
+	}
+
+	if (error) {
+		mxt_wakeup_toggle(data->client, false, false);
+		dev_err(&data->client->dev, "failed to start touch sensing: %d\n",
+			error);
+		return error;
 	}
 
 	data->active = true;
@@ -3352,6 +3364,8 @@ static void mxt_start(struct mxt_data *data)
 		data->chg_valid = false;
 		mod_delayed_work(system_wq, &data->chg_work, 0);
 	}
+
+	return 0;
 }
 
 static void mxt_stop(struct mxt_data *data)
@@ -3384,9 +3398,7 @@ static int mxt_input_open(struct input_dev *dev)
 {
 	struct mxt_data *data = input_get_drvdata(dev);
 
-	mxt_start(data);
-
-	return 0;
+	return mxt_start(data);
 }
 
 static void mxt_input_close(struct input_dev *dev)
@@ -3701,7 +3713,7 @@ static int mxt_resume(struct device *dev)
 
 	scoped_guard(mutex, &input_dev->mutex) {
 		if (input_device_enabled(input_dev))
-			mxt_start(data);
+			return mxt_start(data);
 	}
 
 	return 0;
