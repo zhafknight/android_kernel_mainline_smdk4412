@@ -1510,21 +1510,27 @@ static int mxt_acquire_irq(struct mxt_data *data)
 	return 0;
 }
 
-static int mxt_soft_reset(struct mxt_data *data)
+static int mxt_reset(struct mxt_data *data, bool use_gpio)
 {
 	struct device *dev = &data->client->dev;
 	int ret;
-
-	dev_info(dev, "Resetting device\n");
 
 	disable_irq(data->irq);
 
 	reinit_completion(&data->reset_completion);
 
-	ret = mxt_t6_command(data, MXT_COMMAND_RESET, MXT_RESET_VALUE, false);
-	if (ret) {
-		enable_irq(data->irq);
-		return ret;
+	if (use_gpio && data->reset_gpio) {
+		gpiod_set_value_cansleep(data->reset_gpio, 1);
+		msleep(MXT_RESET_GPIO_TIME);
+		gpiod_set_value_cansleep(data->reset_gpio, 0);
+	} else {
+		dev_info(dev, "Resetting device\n");
+		ret = mxt_t6_command(data, MXT_COMMAND_RESET, MXT_RESET_VALUE,
+				     false);
+		if (ret) {
+			enable_irq(data->irq);
+			return ret;
+		}
 	}
 
 	/* Ignore CHG line for 100ms after reset */
@@ -1536,6 +1542,11 @@ static int mxt_soft_reset(struct mxt_data *data)
 
 	return mxt_wait_for_completion(data, &data->reset_completion,
 				       MXT_RESET_TIMEOUT);
+}
+
+static int mxt_soft_reset(struct mxt_data *data)
+{
+	return mxt_reset(data, false);
 }
 
 static void mxt_update_crc(struct mxt_data *data, u8 cmd, u8 value)
@@ -3335,8 +3346,8 @@ static int mxt_start(struct mxt_data *data)
 		break;
 
 	case MXT_SUSPEND_RESET:
-		/* mXT1664S fw 1.0 does not resume sensing from deep sleep */
-		error = mxt_soft_reset(data);
+		/* Reset the controller even if I2C is unavailable in deep sleep. */
+		error = mxt_reset(data, true);
 		if (!error)
 			error = mxt_set_t7_power_cfg(data, MXT_POWER_CFG_RUN);
 		break;
