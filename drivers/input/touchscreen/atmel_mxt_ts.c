@@ -3381,7 +3381,21 @@ static int mxt_start(struct mxt_data *data)
 
 static void mxt_stop(struct mxt_data *data)
 {
+	struct input_dev *input_dev = data->input_dev;
+	int i;
+
 	WRITE_ONCE(data->active, false);
+	synchronize_irq(data->irq);
+	if (input_dev) {
+		for (i = 0; i < input_dev->mt->num_slots; i++) {
+			input_mt_slot(input_dev, i);
+			input_mt_report_slot_inactive(input_dev);
+		}
+		mxt_input_sync(data);
+	}
+	data->touch_slots = 0;
+	data->palm_slots = 0;
+
 	if (data->chg_cfg) {
 		cancel_delayed_work_sync(&data->chg_work);
 		cancel_delayed_work_sync(&data->acq_work);
