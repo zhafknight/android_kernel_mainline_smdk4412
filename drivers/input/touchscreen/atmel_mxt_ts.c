@@ -918,7 +918,8 @@ static void mxt_chg_work(struct work_struct *work)
 					     struct mxt_data, chg_work);
 	bool charging = power_supply_is_system_supplied() > 0;
 
-	if (!data->active || (data->chg_valid && charging == data->charging))
+	if (!READ_ONCE(data->active) ||
+	    (data->chg_valid && charging == data->charging))
 		return;
 
 	cancel_delayed_work_sync(&data->acq_work);
@@ -941,7 +942,7 @@ static void mxt_acq_work(struct work_struct *work)
 	struct mxt_data *data = container_of(to_delayed_work(work),
 					     struct mxt_data, acq_work);
 
-	if (!data->active)
+	if (!READ_ONCE(data->active))
 		return;
 
 	mxt_chg_apply(data, true);
@@ -953,7 +954,7 @@ static int mxt_psy_notify(struct notifier_block *nb, unsigned long event,
 {
 	struct mxt_data *data = container_of(nb, struct mxt_data, psy_nb);
 
-	if (data->active)
+	if (READ_ONCE(data->active))
 		mod_delayed_work(system_wq, &data->chg_work, HZ / 5);
 
 	return NOTIFY_OK;
@@ -1258,10 +1259,10 @@ static int mxt_proc_message(struct mxt_data *data, u8 *message)
 
 	if (report_id == data->T6_reportid) {
 		mxt_proc_t6_messages(data, message);
-	} else if (!data->input_dev) {
+	} else if (!data->input_dev || !READ_ONCE(data->active)) {
 		/*
-		 * Do not report events if input device
-		 * is not yet registered.
+		 * Keep processing T6 status while the input device is stopped
+		 * or still starting up.
 		 */
 		mxt_dump_message(data, message);
 	} else if (report_id >= data->T9_reportid_min &&
@@ -3370,18 +3371,17 @@ static int mxt_start(struct mxt_data *data)
 		return error;
 	}
 
-	data->active = true;
-	if (data->chg_cfg) {
-		data->chg_valid = false;
+	data->chg_valid = false;
+	WRITE_ONCE(data->active, true);
+	if (data->chg_cfg)
 		mod_delayed_work(system_wq, &data->chg_work, 0);
-	}
 
 	return 0;
 }
 
 static void mxt_stop(struct mxt_data *data)
 {
-	data->active = false;
+	WRITE_ONCE(data->active, false);
 	if (data->chg_cfg) {
 		cancel_delayed_work_sync(&data->chg_work);
 		cancel_delayed_work_sync(&data->acq_work);
@@ -3681,7 +3681,7 @@ static void mxt_remove(struct i2c_client *client)
 
 	if (data->chg_cfg) {
 		power_supply_unreg_notifier(&data->psy_nb);
-		data->active = false;
+		WRITE_ONCE(data->active, false);
 		cancel_delayed_work_sync(&data->chg_work);
 		cancel_delayed_work_sync(&data->acq_work);
 	}
